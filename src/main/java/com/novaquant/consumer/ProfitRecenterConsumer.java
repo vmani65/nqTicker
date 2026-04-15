@@ -1,0 +1,466 @@
+package com.novaquant.consumer;
+
+import com.novaquant.gateway.AccelPixConfig;
+import com.novaquant.model.TickData;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.*;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Monitors live CE/PE position liquidity and fires a profit-recenter trigger to novaquant
+ * when liquidity deteriorates — protecting against deep ITM illiquidity on large moves.
+ *
+ * Two sequential gates before a recenter fires:
+ *
+ *   Gate 1 — 500pt profit threshold (permanent)
+ *     Computed on every NIFTY-1 tick. Below 500pts the position is near ATM,
+ *     spreads are tight, no liquidity concern. State machine is dormant.
+ *
+ *   Gate 2 — Liquidity state machine (armed when Gate 1 is open)
+ *     Watches CE/PE ticks continuously. Classifies each leg into one of five states.
+ *     Fires recenter when ANY leg shows deteriorating liquidity:
+ *       SPREAD_WIDE       — spread >= 2% for > 30s continuously
+ *       SPREAD_EXPLODING  — spread increased > 1% across last 5 ticks (pre-emptive)
+ *       LTP_STALE_NO_BOOK — no LTP change > 10s AND bid/ask also stale (true illiquidity)
+ *
+ *     LTP_STALE_BOOK_PRESENT is a wait state (market repricing) — not a trigger.
+ *     It escalates naturally to LTP_STALE_NO_BOOK if the book also dries up.
+ *
+ * Other guards:
+ *   - Only fires during market hours: 09:15–15:20 IST
+ *   - Skips rollover window: 14:44–14:50
+ *   - 10-minute cooldown after each fire
+ *   - AtomicBoolean prevents concurrent HTTP calls
+ */
+public class ProfitRecenterConsumer extends AbstractTickConsumer {
+
+    private static final Logger log = LoggerFactory.getLogger(ProfitRecenterConsumer.class);
+
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+
+    // ── Gate 1 threshold ─────────────────────────────────────────────────────
+    private static final double RECENTER_THRESHOLD = 500.0;  // NIFTY points
+
+    // ── Market hours ──────────────────────────────────────────────────────────
+    private static final LocalTime MARKET_OPEN          = LocalTime.of(9, 15);
+    private static final LocalTime MARKET_CLOSE         = LocalTime.of(15, 20);
+    private static final LocalTime OPEN_SETTLE_UNTIL    = LocalTime.of(9, 25);  // suppress Gate 2 during open price discovery
+    private static final LocalTime ROLLOVER_BLOCK_FROM  = LocalTime.of(14, 44);
+    private static final LocalTime ROLLOVER_BLOCK_UNTIL = LocalTime.of(14, 50);
+
+    // ── Liquidity state machine thresholds ────────────────────────────────────
+    private static final long   LTP_STALE_THRESHOLD_MS      = 3_000L;   // LTP unchanged → stale
+    private static final long   LTP_STALE_ESCALATE_MS       = 10_000L;  // stale → no-book escalation
+    private static final double SPREAD_WIDE_PCT              = 2.0;      // % above → wide
+    private static final long   SPREAD_WIDE_CONFIRM_MS       = 30_000L;  // wide for this long → fire
+    private static final double SPREAD_EXPLODING_DELTA_PCT   = 1.0;      // % increase across 5 ticks
+
+    // ── Timings ───────────────────────────────────────────────────────────────
+    private static final long REFRESH_INTERVAL_MS = 30_000L;
+    private static final long COOLDOWN_MS         = 10 * 60 * 1000L;
+
+    private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    // ── Cached from signals.db (refreshed every 30s) ─────────────────────────
+    private volatile Double cachedEntryPrice = null;
+    private volatile String cachedDirection  = null;
+
+    // ── NIFTY state ───────────────────────────────────────────────────────────
+    private volatile double lastNiftyLtp      = 0.0;
+    private          long   lastNiftyChangeMs = 0L;
+
+    // ── Gate 1 ────────────────────────────────────────────────────────────────
+    private volatile boolean gate1Open = false;
+
+    // ── Post-recenter in-memory baseline ─────────────────────────────────────
+    /** LTP at the moment the last recenter fired. Baseline for the next profit check
+     *  until the DB refresh picks up the new ENTRY_SIGNAL_PRICE from novaquant. */
+    private volatile Double lastRecenterLtp = null;
+
+    // ── Timing ────────────────────────────────────────────────────────────────
+    private long lastRefreshMs  = 0L;
+    private long lastRecenterMs = 0L;
+
+    /** Prevents a second HTTP call being dispatched while one is already in flight. */
+    private final AtomicBoolean recenterInFlight = new AtomicBoolean(false);
+
+    // ── Per-leg liquidity trackers ────────────────────────────────────────────
+    /** symbol → tracker. Replaced atomically on each DB refresh. */
+    private volatile Map<String, LiquidityTracker> liquidityTrackers = Collections.emptyMap();
+
+    // ── AbstractTickConsumer contract ─────────────────────────────────────────
+
+    @Override protected String consumerId() { return "profit-recenter"; }
+    @Override protected long   pauseNanos() { return PAUSE_1MS; }
+
+    @Override
+    protected void onTick(TickData tick) {
+        long nowMs = System.currentTimeMillis();
+
+        // ── Position symbol branch: update tracker, check Gate 2 ─────────────
+        Map<String, LiquidityTracker> trackers = liquidityTrackers;
+        if (trackers.containsKey(tick.symbol)) {
+            updateTracker(tick.symbol, tick, nowMs, trackers);
+            if (gate1Open) {
+                checkAndFireIfIlliquid(nowMs);
+            }
+            return;
+        }
+
+        if (!"NIFTY-1".equals(tick.symbol)) return;
+
+        // ── NIFTY-1 branch: update velocity, refresh cache, evaluate Gate 1 ──
+        if (tick.ltp != lastNiftyLtp) {
+            lastNiftyLtp      = tick.ltp;
+            lastNiftyChangeMs = nowMs;
+        }
+
+        if (nowMs - lastRefreshMs > REFRESH_INTERVAL_MS) {
+            refreshTradeInfo();
+            lastRefreshMs = nowMs;
+        }
+
+        if (cachedEntryPrice == null || cachedDirection == null) {
+            gate1Open = false;
+            return;
+        }
+
+        // Profit relative to last-known baseline (in-memory takes priority so the
+        // new baseline is effective immediately after firing, before DB refresh)
+        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice;
+        double profit   = "LONG".equals(cachedDirection)
+                ? tick.ltp - baseline
+                : baseline - tick.ltp;
+
+        boolean wasOpen = gate1Open;
+        gate1Open = profit > RECENTER_THRESHOLD;
+
+        if (gate1Open && !wasOpen) {
+            log.info("Gate 1 OPEN — profit={}pts > {}pts threshold. Liquidity watch armed.",
+                    String.format("%.1f", profit), RECENTER_THRESHOLD);
+        } else if (!gate1Open && wasOpen) {
+            log.info("Gate 1 CLOSED — profit={}pts dropped below threshold.", String.format("%.1f", profit));
+        }
+    }
+
+    // ── Liquidity state machine ───────────────────────────────────────────────
+
+    /**
+     * Updates the tracker for a position symbol on each tick.
+     * Tracks LTP change time, bid/ask change time, spread history, and the
+     * SPREAD_WIDE confirmation timer.
+     */
+    private void updateTracker(String symbol, TickData tick, long nowMs,
+                                Map<String, LiquidityTracker> trackers) {
+        LiquidityTracker t = trackers.get(symbol);
+        if (t == null) return;
+
+        // LTP change detection (value change, not just tick arrival)
+        if (tick.ltp != t.lastLtpValue) {
+            t.lastLtpValue    = tick.ltp;
+            t.lastLtpChangeMs = nowMs;
+        }
+
+        // Bid/ask change detection
+        if (tick.bid != t.lastBid || tick.ask != t.lastAsk) {
+            t.lastBid          = tick.bid;
+            t.lastAsk          = tick.ask;
+            t.lastBidAskChangeMs = nowMs;
+        }
+
+        // Rolling spread history (5-tick window for velocity detection)
+        double spread    = tick.ask - tick.bid;
+        double spreadPct = tick.ltp > 0 ? (spread / tick.ltp) * 100.0 : 0.0;
+        t.spreadHistory[t.spreadIdx % 5] = spreadPct;
+        t.spreadIdx++;
+        if (t.spreadCount < 5) t.spreadCount++;
+
+        // SPREAD_WIDE timer: start on first crossing, reset if normalised
+        if (spreadPct >= SPREAD_WIDE_PCT) {
+            if (t.spreadWideMs == 0) {
+                t.spreadWideMs = nowMs;
+                log.info("[LIQUIDITY] {} spread widening — spreadPct={}% timer started", symbol,
+                        String.format("%.2f", spreadPct));
+            }
+        } else {
+            if (t.spreadWideMs != 0) {
+                log.info("[LIQUIDITY] {} spread normalised — spreadPct={}% timer reset", symbol,
+                        String.format("%.2f", spreadPct));
+            }
+            t.spreadWideMs = 0;
+        }
+
+        log.info("[SPREAD] {} ltp={} bid={} ask={} spread={} spreadPct={}%",
+                symbol, tick.ltp, tick.bid, tick.ask,
+                String.format("%.2f", spread), String.format("%.2f", spreadPct));
+    }
+
+    /**
+     * Classifies the current liquidity state for a single leg.
+     * Priority order: SPREAD_EXPLODING > LTP_STALE_NO_BOOK > LTP_STALE_BOOK_PRESENT
+     *                 > SPREAD_WIDE (confirmed) > LIQUID
+     */
+    private LiquidityState classifyLiquidity(LiquidityTracker t, long nowMs) {
+        if (t.lastLtpChangeMs == 0) return LiquidityState.LIQUID;  // no data yet
+
+        // SPREAD_EXPLODING: spread increased > 1% across last 5 ticks
+        if (t.spreadCount >= 5) {
+            double oldest = t.spreadHistory[t.spreadIdx % 5];
+            double newest = t.spreadHistory[(t.spreadIdx - 1 + 5) % 5];
+            if (newest - oldest > SPREAD_EXPLODING_DELTA_PCT) {
+                return LiquidityState.SPREAD_EXPLODING;
+            }
+        }
+
+        long ltpAgeMs      = nowMs - t.lastLtpChangeMs;
+        long bidAskAgeMs   = nowMs - t.lastBidAskChangeMs;
+
+        // LTP stale > 10s
+        if (ltpAgeMs > LTP_STALE_ESCALATE_MS) {
+            if (bidAskAgeMs > LTP_STALE_ESCALATE_MS) {
+                return LiquidityState.LTP_STALE_NO_BOOK;
+            }
+            // LTP stale but book still updating — if NIFTY recently moved, give it patience
+            boolean niftyMovingFast = (nowMs - lastNiftyChangeMs) < 5_000L;
+            return niftyMovingFast
+                    ? LiquidityState.LTP_STALE_BOOK_PRESENT
+                    : LiquidityState.LTP_STALE_NO_BOOK;
+        }
+
+        // LTP stale 3–10s
+        if (ltpAgeMs > LTP_STALE_THRESHOLD_MS) {
+            return bidAskAgeMs < LTP_STALE_THRESHOLD_MS
+                    ? LiquidityState.LTP_STALE_BOOK_PRESENT
+                    : LiquidityState.LTP_STALE_NO_BOOK;
+        }
+
+        // SPREAD_WIDE confirmed (spread has been wide for > 30s)
+        if (t.spreadWideMs != 0 && (nowMs - t.spreadWideMs) >= SPREAD_WIDE_CONFIRM_MS) {
+            return LiquidityState.SPREAD_WIDE;
+        }
+
+        return LiquidityState.LIQUID;
+    }
+
+    /**
+     * Checks every live leg. If ANY leg is in a trigger state, fires recenter.
+     * Called on CE/PE ticks when Gate 1 is open.
+     */
+    private void checkAndFireIfIlliquid(long nowMs) {
+        if (nowMs - lastRecenterMs < COOLDOWN_MS) return;
+        if (recenterInFlight.get()) return;
+
+        LocalTime nowIst = LocalTime.now(IST);
+        if (nowIst.isBefore(MARKET_OPEN) || nowIst.isAfter(MARKET_CLOSE)) return;
+        if (nowIst.isBefore(OPEN_SETTLE_UNTIL)) return;
+        if (!nowIst.isBefore(ROLLOVER_BLOCK_FROM) && !nowIst.isAfter(ROLLOVER_BLOCK_UNTIL)) return;
+
+        for (Map.Entry<String, LiquidityTracker> entry : liquidityTrackers.entrySet()) {
+            LiquidityState state = classifyLiquidity(entry.getValue(), nowMs);
+
+            switch (state) {
+                case SPREAD_EXPLODING:
+                    log.warn("[LIQUIDITY] {} SPREAD_EXPLODING — firing recenter pre-emptively", entry.getKey());
+                    fireRecenter(nowMs);
+                    return;
+
+                case LTP_STALE_NO_BOOK:
+                    log.warn("[LIQUIDITY] {} LTP_STALE_NO_BOOK — true illiquidity, firing recenter immediately",
+                            entry.getKey());
+                    fireRecenter(nowMs);
+                    return;
+
+                case SPREAD_WIDE:
+                    log.warn("[LIQUIDITY] {} SPREAD_WIDE confirmed ({}s) — firing recenter",
+                            entry.getKey(),
+                            (nowMs - entry.getValue().spreadWideMs) / 1000);
+                    fireRecenter(nowMs);
+                    return;
+
+                case LTP_STALE_BOOK_PRESENT:
+                    log.debug("[LIQUIDITY] {} LTP_STALE_BOOK_PRESENT — waiting, market repricing",
+                            entry.getKey());
+                    break;
+
+                case LIQUID:
+                    break;
+            }
+        }
+    }
+
+    private void fireRecenter(long nowMs) {
+        if (!recenterInFlight.compareAndSet(false, true)) return;
+        try {
+            // Fresh DB check — trade may have closed in the 30s since last cache refresh
+            if (!isTradeStillLive()) {
+                log.info("Recenter aborted — trade no longer LIVE in signals.db");
+                cachedEntryPrice  = null;
+                cachedDirection   = null;
+                lastRecenterLtp   = null;
+                gate1Open         = false;
+                liquidityTrackers = Collections.emptyMap();
+                return;
+            }
+
+            log.info("Recenter firing | direction={} baseline={} niftyLtp={}",
+                    cachedDirection,
+                    lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice,
+                    lastNiftyLtp);
+
+            boolean ok = callRealizeProfits(lastNiftyLtp);
+            if (ok) {
+                lastRecenterLtp = lastNiftyLtp;
+                lastRecenterMs  = nowMs;
+                lastRefreshMs   = 0L;  // force DB refresh on next tick
+                gate1Open       = false; // reset — DB refresh will re-evaluate
+                log.info("Recenter fired successfully. New baseline={}", lastNiftyLtp);
+            } else {
+                log.warn("Recenter HTTP call failed — will retry after cooldown expires");
+            }
+        } finally {
+            recenterInFlight.set(false);
+        }
+    }
+
+    private boolean isTradeStillLive() {
+        try (Connection conn = DriverManager.getConnection(
+                "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(*) FROM TRADE WHERE TRADE_STATUS='LIVE'")) {
+            return rs.next() && rs.getInt(1) > 0;
+        } catch (Exception e) {
+            // Fail safe — if we can't confirm the trade is live, don't fire
+            log.warn("Could not verify trade status before recenter: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Reads live trade entry price, direction, and position symbols from signals.db.
+     * Maintains existing LiquidityTracker state for symbols that haven't changed
+     * — preserves spread history and timers across refresh cycles.
+     */
+    private void refreshTradeInfo() {
+        try (Connection conn = DriverManager.getConnection(
+                "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH)) {
+
+            // ── 1. Live trade: direction + entry price ────────────────────────
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "SELECT SIGNAL_TYPE, ENTRY_SIGNAL_PRICE FROM TRADE " +
+                         "WHERE TRADE_STATUS='LIVE' LIMIT 1")) {
+
+                if (rs.next()) {
+                    String dir   = rs.getString("SIGNAL_TYPE");
+                    double entry = rs.getDouble("ENTRY_SIGNAL_PRICE");
+                    cachedDirection  = dir;
+                    cachedEntryPrice = entry;
+                    // Sync in-memory baseline once novaquant updates ENTRY_SIGNAL_PRICE
+                    if (lastRecenterLtp != null) {
+                        lastRecenterLtp = entry;
+                    }
+                    log.debug("Trade cache refreshed: direction={} entryPrice={}", dir, entry);
+                } else {
+                    cachedDirection  = null;
+                    cachedEntryPrice = null;
+                    lastRecenterLtp  = null;
+                    gate1Open        = false;
+                    liquidityTrackers = Collections.emptyMap();
+                    log.debug("Trade cache refreshed: no live trade");
+                    return;
+                }
+            }
+
+            // ── 2. Position symbols: CE + PE of all live legs ─────────────────
+            Set<String> fresh = new HashSet<>();
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "SELECT w.MARGIN_CALC_SYMBOL FROM WEEKLY_ORDER_BOOK w " +
+                         "JOIN TRADE t ON w.trade_id = t.id " +
+                         "WHERE t.TRADE_STATUS='LIVE' AND w.TRADE_STATUS='LIVE'")) {
+                while (rs.next()) fresh.add(rs.getString(1));
+            }
+
+            // Preserve existing tracker state for unchanged symbols — don't reset
+            // spread history or timers mid-session just because we re-queried.
+            Map<String, LiquidityTracker> current = liquidityTrackers;
+            if (!current.keySet().equals(fresh)) {
+                Map<String, LiquidityTracker> updated = new HashMap<>();
+                for (String sym : fresh) {
+                    updated.put(sym, current.getOrDefault(sym, new LiquidityTracker()));
+                }
+                liquidityTrackers = Collections.unmodifiableMap(updated);
+                log.info("Position symbols updated: {}", fresh);
+            }
+
+        } catch (Exception e) {
+            log.warn("Could not refresh trade info from signals.db: {}", e.getMessage());
+        }
+    }
+
+    private boolean callRealizeProfits(double niftyLtp) {
+        String url = AccelPixConfig.NOVAQUANT_URL + "/api/realize-profits?currentPrice=" + niftyLtp;
+        try {
+            HttpResponse<String> response = httpClient.send(
+                    HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            log.info("realize-profits response: HTTP {} — {}", response.statusCode(), response.body());
+            return response.statusCode() == 200;
+        } catch (Exception e) {
+            log.error("Failed to call realize-profits at {}: {}", url, e.getMessage());
+            return false;
+        }
+    }
+
+    // ── Inner types ───────────────────────────────────────────────────────────
+
+    private enum LiquidityState {
+        LIQUID,
+        SPREAD_WIDE,
+        LTP_STALE_BOOK_PRESENT,
+        LTP_STALE_NO_BOOK,
+        SPREAD_EXPLODING
+    }
+
+    private static class LiquidityTracker {
+        double lastLtpValue      = -1;
+        long   lastLtpChangeMs   = 0;
+        double lastBid           = 0;
+        double lastAsk           = 0;
+        long   lastBidAskChangeMs = 0;
+
+        // Rolling 5-tick spread history for velocity (SPREAD_EXPLODING detection)
+        double[] spreadHistory = new double[5];
+        int      spreadIdx     = 0;
+        int      spreadCount   = 0;
+
+        // SPREAD_WIDE confirmation timer: 0 = not wide; non-zero = when it went wide
+        long spreadWideMs = 0;
+    }
+
+    // ── Entry point ───────────────────────────────────────────────────────────
+
+    public static void main(String[] args) throws InterruptedException {
+        try (ProfitRecenterConsumer c = new ProfitRecenterConsumer()) {
+            c.start();
+            Runtime.getRuntime().addShutdownHook(new Thread(c::stop));
+            Thread.currentThread().join();
+        }
+    }
+}

@@ -1,0 +1,13 @@
+# Build output
+target/
+
+# Secrets — copy application.properties.template -> application.properties and fill in your key
+src/main/resources/application.properties
+
+# Logs
+logs/
+
+# IDE
+.idea/
+*.iml
+.vscode/

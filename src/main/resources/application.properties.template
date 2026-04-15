@@ -1,0 +1,25 @@
+# ── AccelPix API ─────────────────────────────────────────────────────────────
+accelpix.api.base.url=https://apidata.accelpix.in
+accelpix.api.key=<your-accelpix-api-key>
+
+# ── Symbols to track (comma-separated, max 20 on your plan) ──────────────────
+accelpix.symbols=NIFTY-1
+
+# ── Polling ───────────────────────────────────────────────────────────────────
+accelpix.poll.interval.ms=250
+accelpix.http.timeout.ms=2000
+
+# SQLite output — path to the database file written by SqliteTickWriter
+sqlite.db.path=D:/Softwares/sqlite/nifty_ticks.db
+
+# Monitoring dashboard port — http://localhost:<port>
+monitor.port=9191
+
+# Open buffer consumer port — novaquant calls /arm-buffer here at 9:15 AM long exits
+open.buffer.port=9192
+
+# novaquant service URL — rollover trigger is fired here
+novaquant.url=http://localhost:8080
+
+# signals.db — novaquant's SQLite database (contains rollover_day)
+signals.db.path=D:/Softwares/sqlite/signals.db

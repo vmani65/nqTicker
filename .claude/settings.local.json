@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mvn dependency:build-classpath -q -DincludeTypes=jar -Dmdep.outputFile=/tmp/cp.txt)",
+      "Read(//tmp/**)",
+      "Read(//c/Users/Vinoth M/.m2/repository/com/zerodhatech/kiteconnect/kiteconnect/3.5.1/**)",
+      "Bash(jar tf:*)",
+      "Bash(jar xf:*)"
+    ]
+  }
+}

@@ -1,0 +1,147 @@
+package com.novaquant.consumer;
+
+import com.novaquant.gateway.AccelPixConfig;
+import com.novaquant.model.TickData;
+import net.openhft.chronicle.queue.ChronicleQueue;
+import net.openhft.chronicle.queue.ExcerptTailer;
+import net.openhft.chronicle.wire.DocumentContext;
+import net.openhft.chronicle.wire.WireIn;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Base class for all Chronicle Queue consumers.
+ *
+ * Each consumer runs as a separate JVM process.
+ * They share the Chronicle Queue files on /dev/shm — no network, no IPC socket.
+ *
+ * Subclasses must implement:
+ *   consumerId()     — unique name, persists cursor position across restarts
+ *   pauseStrategy()  — busy-spin vs sleep (see constants below)
+ *   onTick(TickData) — your business logic
+ *
+ * If this process crashes and restarts, Chronicle automatically resumes
+ * from the last consumed tick — no missed ticks, no duplicates.
+ */
+public abstract class AbstractTickConsumer implements AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(AbstractTickConsumer.class);
+
+    /** Busy-spin: lowest latency, burns one CPU core. Use for Strategy/Risk/Orders. */
+    public static final long PAUSE_BUSY_SPIN = 0;
+
+    /** 1ms park: acceptable for dashboards, monitoring, logging. */
+    public static final long PAUSE_1MS = 1_000_000L;
+
+    /** 100µs park: middle ground for non-critical but near-real-time consumers. */
+    public static final long PAUSE_100US = 100_000L;
+
+    // ── Chronicle ──────────────────────────────────────────────────────────────
+    private final ChronicleQueue queue;
+    private final ExcerptTailer  tailer;
+
+    // ── Hot-path reuse ─────────────────────────────────────────────────────────
+    private final TickData reusableTick = new TickData();
+
+    // ── Lifecycle ──────────────────────────────────────────────────────────────
+    private volatile boolean running = false;
+    private Thread consumerThread;
+
+    protected AbstractTickConsumer() {
+        this.queue = ChronicleQueue.singleBuilder(AccelPixConfig.QUEUE_PATH).build();
+        // Named tailer — Chronicle persists cursor by this name to disk.
+        // Restart recovery is automatic: tailer resumes from last read position.
+        this.tailer = queue.createTailer(consumerId());
+        log.info("[{}] Consumer initialised. Queue: {}", consumerId(), AccelPixConfig.QUEUE_PATH);
+    }
+
+    // ── Subclass contract ──────────────────────────────────────────────────────
+
+    /** Unique ID for this consumer. Determines cursor persistence key. */
+    protected abstract String consumerId();
+
+    /**
+     * Pause between empty polls.
+     * Return PAUSE_BUSY_SPIN for sub-microsecond latency (burns a CPU core).
+     * Return PAUSE_1MS for low-frequency consumers.
+     */
+    protected abstract long pauseNanos();
+
+    /**
+     * Called for every tick. Runs on the consumer's dedicated thread.
+     * Keep this non-blocking — no DB calls, no network, no locks.
+     */
+    protected abstract void onTick(TickData tick);
+
+    // ── Public API ─────────────────────────────────────────────────────────────
+
+    public void start() {
+        running = true;
+        consumerThread = new Thread(this::readLoop, consumerId() + "-consumer");
+        consumerThread.setDaemon(false);
+        consumerThread.setPriority(Thread.MAX_PRIORITY);
+        consumerThread.start();
+        log.info("[{}] Consumer started.", consumerId());
+    }
+
+    public void stop() {
+        running = false;
+        if (consumerThread != null) consumerThread.interrupt();
+    }
+
+    @Override
+    public void close() {
+        stop();
+        tailer.close();
+        queue.close();
+    }
+
+    // ── Core read loop ─────────────────────────────────────────────────────────
+
+    private void readLoop() {
+        log.info("[{}] Read loop started.", consumerId());
+
+        while (running) {
+            try (DocumentContext dc = tailer.readingDocument()) {
+                if (!dc.isPresent()) {
+                    // Nothing in queue — pause according to strategy
+                    pause();
+                    continue;
+                }
+
+                // Deserialise into reusable struct — zero allocation on hot path
+                reusableTick.reset();
+                WireIn wire = dc.wire();
+                reusableTick.timestampNanos = wire.read("ts") .int64();
+                reusableTick.symbol         = wire.read("sym").text();
+                reusableTick.ltp            = wire.read("ltp").float64();
+                reusableTick.open           = wire.read("op") .float64();
+                reusableTick.high           = wire.read("hp") .float64();
+                reusableTick.low            = wire.read("lp") .float64();
+                reusableTick.close          = wire.read("cp") .float64();
+                reusableTick.bid            = wire.read("bid").float64();
+                reusableTick.ask            = wire.read("ask").float64();
+                reusableTick.volume         = wire.read("vol").int64();
+                reusableTick.oi             = wire.read("oi") .int64();
+
+                onTick(reusableTick);
+
+            } catch (Exception e) {
+                log.error("[{}] Error processing tick: {}", consumerId(), e.getMessage(), e);
+            }
+        }
+    }
+
+    private void pause() {
+        long ns = pauseNanos();
+        if (ns == PAUSE_BUSY_SPIN) {
+            Thread.onSpinWait(); // CPU hint: relaxed busy-spin
+        } else {
+            LockSupport_parkNanos(ns);
+        }
+    }
+
+    private static void LockSupport_parkNanos(long ns) {
+        java.util.concurrent.locks.LockSupport.parkNanos(ns);
+    }
+}

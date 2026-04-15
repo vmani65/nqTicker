@@ -1,0 +1,87 @@
+package com.novaquant.gateway;
+
+import com.novaquant.consumer.ProfitRecenterConsumer;
+import com.novaquant.consumer.RolloverTriggerConsumer;
+import com.novaquant.consumer.SqliteTickWriter;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Self-relaunch trampoline — embeds JVM flags so plain "java -jar" works.
+ *
+ * Launches four child processes in parallel:
+ *   gateway  — AccelPix poller + Chronicle writer (GatewayMain)
+ *   sqlite   — Chronicle reader + SQLite writer  (SqliteTickWriter)
+ *   rollover — Weekly rollover trigger            (RolloverTriggerConsumer)
+ *   recenter — Profit recenter monitor            (ProfitRecenterConsumer)
+ *
+ * When the gateway exits, all consumers are stopped and this process exits.
+ */
+public class Launcher {
+
+    private static final String LAUNCHED_FLAG = "novaquant.launched";
+    private static final String MODE_PROP     = "novaquant.mode";
+
+    public static void main(String[] args) throws Exception {
+        if (System.getProperty(LAUNCHED_FLAG) != null) {
+            // Inside a correctly configured child JVM — route to the right main
+            switch (System.getProperty(MODE_PROP, "gateway")) {
+                case "sqlite"   -> SqliteTickWriter.main(args);
+                case "rollover" -> RolloverTriggerConsumer.main(args);
+                case "recenter" -> ProfitRecenterConsumer.main(args);
+                default         -> GatewayMain.main(args);
+            }
+            return;
+        }
+
+        String jarPath = resolveJarPath();
+        String javaExe = ProcessHandle.current().info().command().orElse("java");
+
+        Process gateway  = launch(javaExe, jarPath, "gateway",  args);
+        Process sqlite   = launch(javaExe, jarPath, "sqlite",   args);
+        Process rollover = launch(javaExe, jarPath, "rollover", args);
+        Process recenter = launch(javaExe, jarPath, "recenter", args);
+
+        // Block until gateway exits; then bring down all consumers
+        int exitCode = gateway.waitFor();
+        sqlite.destroyForcibly();
+        rollover.destroyForcibly();
+        recenter.destroyForcibly();
+        sqlite.waitFor();
+        rollover.waitFor();
+        recenter.waitFor();
+
+        System.exit(exitCode);
+    }
+
+    private static Process launch(String javaExe, String jarPath, String mode, String[] args)
+            throws IOException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(javaExe);
+        cmd.add("--add-opens"); cmd.add("java.base/java.lang.reflect=ALL-UNNAMED");
+        cmd.add("--add-opens"); cmd.add("java.base/java.nio=ALL-UNNAMED");
+        cmd.add("--add-opens"); cmd.add("java.base/sun.nio.ch=ALL-UNNAMED");
+        cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
+        cmd.add("-Duser.timezone=Asia/Kolkata");
+        cmd.add("-D" + LAUNCHED_FLAG + "=true");
+        cmd.add("-Dnovaquant.mode=" + mode);
+        cmd.add("-jar");
+        cmd.add(jarPath);
+        cmd.addAll(Arrays.asList(args));
+        return new ProcessBuilder(cmd).inheritIO().start();
+    }
+
+    private static String resolveJarPath() throws URISyntaxException {
+        File jar = new File(
+                Launcher.class.getProtectionDomain()
+                        .getCodeSource()
+                        .getLocation()
+                        .toURI());
+        return jar.getAbsolutePath();
+    }
+}
