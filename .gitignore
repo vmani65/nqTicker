@@ -11,3 +11,4 @@ logs/
 .idea/
 *.iml
 .vscode/
+.claude/

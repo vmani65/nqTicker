@@ -23,3 +23,8 @@ novaquant.url=http://localhost:8080
 
 # signals.db — novaquant's SQLite database (contains rollover_day)
 signals.db.path=D:/Softwares/sqlite/signals.db
+
+# ── Log aggregator — mobile dashboard ────────────────────────────────────────
+log.aggregator.port=9195
+log.aggregator.nq.path=D:/projects/nQ-ticker/logs/gateway.log
+log.aggregator.nv.path=D:/projects/novaquant/logs/novaquant-app.log

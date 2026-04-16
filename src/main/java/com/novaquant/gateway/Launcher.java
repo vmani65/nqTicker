@@ -3,6 +3,7 @@ package com.novaquant.gateway;
 import com.novaquant.consumer.ProfitRecenterConsumer;
 import com.novaquant.consumer.RolloverTriggerConsumer;
 import com.novaquant.consumer.SqliteTickWriter;
+import com.novaquant.monitor.LogAggregatorService;
 
 import java.io.File;
 import java.io.IOException;
@@ -31,10 +32,11 @@ public class Launcher {
         if (System.getProperty(LAUNCHED_FLAG) != null) {
             // Inside a correctly configured child JVM — route to the right main
             switch (System.getProperty(MODE_PROP, "gateway")) {
-                case "sqlite"   -> SqliteTickWriter.main(args);
-                case "rollover" -> RolloverTriggerConsumer.main(args);
-                case "recenter" -> ProfitRecenterConsumer.main(args);
-                default         -> GatewayMain.main(args);
+                case "sqlite"       -> SqliteTickWriter.main(args);
+                case "rollover"     -> RolloverTriggerConsumer.main(args);
+                case "recenter"     -> ProfitRecenterConsumer.main(args);
+                case "log-aggregator" -> LogAggregatorService.main(args);
+                default             -> GatewayMain.main(args);
             }
             return;
         }
@@ -42,19 +44,22 @@ public class Launcher {
         String jarPath = resolveJarPath();
         String javaExe = ProcessHandle.current().info().command().orElse("java");
 
-        Process gateway  = launch(javaExe, jarPath, "gateway",  args);
-        Process sqlite   = launch(javaExe, jarPath, "sqlite",   args);
-        Process rollover = launch(javaExe, jarPath, "rollover", args);
-        Process recenter = launch(javaExe, jarPath, "recenter", args);
+        Process gateway      = launch(javaExe, jarPath, "gateway",       args);
+        Process sqlite       = launch(javaExe, jarPath, "sqlite",        args);
+        Process rollover     = launch(javaExe, jarPath, "rollover",      args);
+        Process recenter     = launch(javaExe, jarPath, "recenter",      args);
+        Process logAggregator = launch(javaExe, jarPath, "log-aggregator", args);
 
         // Block until gateway exits; then bring down all consumers
         int exitCode = gateway.waitFor();
         sqlite.destroyForcibly();
         rollover.destroyForcibly();
         recenter.destroyForcibly();
+        logAggregator.destroyForcibly();
         sqlite.waitFor();
         rollover.waitFor();
         recenter.waitFor();
+        logAggregator.waitFor();
 
         System.exit(exitCode);
     }

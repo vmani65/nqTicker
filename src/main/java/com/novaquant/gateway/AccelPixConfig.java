@@ -1,5 +1,7 @@
 package com.novaquant.gateway;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
@@ -17,12 +19,22 @@ public final class AccelPixConfig {
 
     private static Properties load() {
         Properties p = new Properties();
+        // Load bundled defaults from jar
         try (InputStream is = AccelPixConfig.class.getClassLoader()
                 .getResourceAsStream("application.properties")) {
             if (is == null) throw new RuntimeException("application.properties not found on classpath");
             p.load(is);
         } catch (IOException e) {
             throw new RuntimeException("Failed to load application.properties", e);
+        }
+        // Override with external application.properties next to the jar, if present
+        File external = new File("application.properties");
+        if (external.exists()) {
+            try (InputStream is = new FileInputStream(external)) {
+                p.load(is);
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to load external application.properties", e);
+            }
         }
         return p;
     }
@@ -63,6 +75,16 @@ public final class AccelPixConfig {
 
     public static final String SIGNALS_DB_PATH =
             PROPS.getProperty("signals.db.path", "D:/Softwares/sqlite/signals.db");
+
+    // ── Log aggregator ────────────────────────────────────────────────────────
+    public static final int    LOG_AGGREGATOR_PORT =
+            Integer.parseInt(PROPS.getProperty("log.aggregator.port", "9195"));
+
+    public static final String NQ_LOG_PATH =
+            PROPS.getProperty("log.aggregator.nq.path", "D:/projects/nQ-ticker/logs/gateway.log");
+
+    public static final String NV_LOG_PATH =
+            PROPS.getProperty("log.aggregator.nv.path", "D:/projects/novaquant/logs/novaquant-app.log");
 
     // ── Chronicle Queue ───────────────────────────────────────────────────────
     // Linux production: /dev/shm/novaquant/ticks  (RAM-backed tmpfs)

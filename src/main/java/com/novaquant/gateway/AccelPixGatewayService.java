@@ -211,7 +211,7 @@ public class AccelPixGatewayService implements AutoCloseable {
 
             for (QuoteResponse q : quotes) {
                 writeToQueue(q, now);
-                log.info("[{}] LTP={} bid={} ask={} vol={} oi={}",
+                log.debug("[{}] LTP={} bid={} ask={} vol={} oi={}",
                         q.symbol, q.ltp, q.bid, q.ask, q.volume, q.oi);
 
                 // On each NIFTY-1 tick, check whether the ATM strike has moved
