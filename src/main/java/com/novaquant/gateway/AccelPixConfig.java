@@ -86,12 +86,16 @@ public final class AccelPixConfig {
     public static final String NV_LOG_PATH =
             PROPS.getProperty("log.aggregator.nv.path", "D:/projects/novaquant/logs/novaquant-app.log");
 
+    public static final String AB_LOG_DIR =
+            PROPS.getProperty("log.aggregator.ab.log.dir",
+                    "C:/novaquant/amibroker-automator/logs");
+
     // ── Chronicle Queue ───────────────────────────────────────────────────────
     // Linux production: /dev/shm/novaquant/ticks  (RAM-backed tmpfs)
     // Windows dev:      D:/novaquant/ticks         (D drive has space)
     public static final String QUEUE_PATH =
             System.getProperty("os.name").toLowerCase().contains("win")
-                    ? "D:/novaquant/ticks"
+                    ? "C:/novaquant/data/ticks"
                     : "/dev/shm/novaquant/ticks";
 
     private AccelPixConfig() {}

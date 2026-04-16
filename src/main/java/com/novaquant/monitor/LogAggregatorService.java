@@ -37,9 +37,14 @@ public class LogAggregatorService implements AutoCloseable {
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
     private static final DateTimeFormatter HM_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
-    // Matches: "2026-04-16 14:08:28.676 [thread] LEVEL  com.foo.Bar - message"
+    // Matches: "2026-04-16 14:08:28.676 [thread] LEVEL  com.foo.Bar - message"  (Java/Logback)
     private static final Pattern LINE_RE = Pattern.compile(
             "^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) \\[.+?\\] (\\w+)\\s+\\S+ - (.+)$");
+
+    // Matches: "2026-04-16 14:08:28,123 [INFO] message"  (Python logging)
+    private static final Pattern AB_LINE_RE = Pattern.compile(
+            "^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}),\\d{3} \\[(INFO|WARNING|ERROR)\\] (.+)$");
+    private static final DateTimeFormatter AB_TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     // ── Storage ───────────────────────────────────────────────────────────────
 
@@ -59,6 +64,7 @@ public class LogAggregatorService implements AutoCloseable {
     private volatile boolean running = true;
     private final Thread     nqTailer;
     private final Thread     nvTailer;
+    private final Thread     abTailer;
     private final HttpServer server;
 
     public LogAggregatorService() throws Exception {
@@ -66,8 +72,11 @@ public class LogAggregatorService implements AutoCloseable {
                 () -> tail(AccelPixConfig.NQ_LOG_PATH, "nQ", NQ_PATTERNS), "log-tailer-nq");
         nvTailer = new Thread(
                 () -> tail(AccelPixConfig.NV_LOG_PATH, "nv", NV_PATTERNS), "log-tailer-nv");
+        abTailer = new Thread(
+                () -> tailAb(AccelPixConfig.AB_LOG_DIR), "log-tailer-ab");
         nqTailer.setDaemon(true);
         nvTailer.setDaemon(true);
+        abTailer.setDaemon(true);
 
         server = HttpServer.create(
                 new InetSocketAddress(AccelPixConfig.LOG_AGGREGATOR_PORT), 0);
@@ -82,6 +91,7 @@ public class LogAggregatorService implements AutoCloseable {
     public void start() {
         nqTailer.start();
         nvTailer.start();
+        abTailer.start();
         server.start();
         log.info("LogAggregatorService started — http://localhost:{}", AccelPixConfig.LOG_AGGREGATOR_PORT);
     }
@@ -91,6 +101,7 @@ public class LogAggregatorService implements AutoCloseable {
         running = false;
         nqTailer.interrupt();
         nvTailer.interrupt();
+        abTailer.interrupt();
         server.stop(0);
     }
 
@@ -135,6 +146,66 @@ public class LogAggregatorService implements AutoCloseable {
             Matcher m = p.pattern.matcher(msg);
             if (m.find()) {
                 store(new Event(tsMs, source, level, p.category, p.extractor.apply(m)));
+                return;
+            }
+        }
+    }
+
+    // ── AmiBroker automator tailer (date-rotating filenames) ─────────────────
+
+    private static final DateTimeFormatter AB_DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+    private String resolveAbLogPath(String logDir) {
+        return logDir + "/ab_auto_" + LocalDate.now(IST).format(AB_DATE_FMT) + ".log";
+    }
+
+    private void tailAb(String logDir) {
+        long   offset      = 0;
+        String currentPath = null;
+        while (running) {
+            String todayPath = resolveAbLogPath(logDir);
+            if (!todayPath.equals(currentPath)) {
+                offset      = 0;          // new day → read from top
+                currentPath = todayPath;
+            }
+            File file = new File(currentPath);
+            if (!file.exists()) { sleep(2000); continue; }
+            try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                raf.seek(offset);
+                while (running) {
+                    if (!resolveAbLogPath(logDir).equals(currentPath)) break; // midnight rollover
+                    long len = raf.length();
+                    if (len < offset) { offset = 0; raf.seek(0); }            // truncation
+                    String line;
+                    while ((line = raf.readLine()) != null) {
+                        offset = raf.getFilePointer();
+                        parseAbLine(line);
+                    }
+                    sleep(250);
+                }
+            } catch (Exception e) {
+                log.warn("[ab] tailer error: {}", e.getMessage());
+                sleep(2000);
+            }
+        }
+    }
+
+    private void parseAbLine(String raw) {
+        Matcher lm = AB_LINE_RE.matcher(raw);
+        if (!lm.matches()) return;
+        long tsMs;
+        try {
+            tsMs = LocalDateTime.parse(lm.group(1), AB_TS_FMT).atZone(IST).toInstant().toEpochMilli();
+        } catch (Exception e) { return; }
+        if (System.currentTimeMillis() - tsMs > MAX_AGE) return;
+
+        // Python uses "WARNING"; normalise to "WARN" for the level dot CSS
+        String level = "WARNING".equals(lm.group(2)) ? "WARN" : lm.group(2);
+        String msg   = lm.group(3);
+        for (LogPattern p : AB_PATTERNS) {
+            Matcher m = p.pattern.matcher(msg);
+            if (m.find()) {
+                store(new Event(tsMs, "ab", level, p.category, p.extractor.apply(m)));
                 return;
             }
         }
@@ -414,6 +485,82 @@ public class LogAggregatorService implements AutoCloseable {
                 "SYSTEM",    m -> "Cache ready — " + m.group(1) + " signals, " + m.group(2) + " strategies")
     );
 
+    // ── amibroker-automator patterns ──────────────────────────────────────────
+    //
+    // Only milestone events are captured — procedural chatter (waits, retries,
+    // "Password entered", "Polling Gmail…") is intentionally excluded.
+
+    private static final List<LogPattern> AB_PATTERNS = List.of(
+
+        // ── Boot sequence (STARTUP) ───────────────────────────────────────────
+        p("AmiBroker Morning Automation",
+                "STARTUP", m -> "Morning automation started"),
+        p("Today is (\\S+) \\(IST\\) — skipping automation",
+                "STARTUP", m -> "Weekend (" + m.group(1) + ") — markets closed"),
+        p("AmiBroker is not running — launching now",
+                "STARTUP", m -> "AmiBroker not running — launching"),
+        p("AmiBroker launched successfully",
+                "STARTUP", m -> "AmiBroker launched"),
+        p("AmiBroker did not open within the timeout",
+                "STARTUP", m -> "AmiBroker FAILED to open"),
+        p("All popups cleared \\((\\d+) dismissal",
+                "STARTUP", m -> "Popups cleared (" + m.group(1) + ")"),
+        p("No popup appeared within the timeout",
+                "STARTUP", m -> "No popup — continuing"),
+        p("Velocity restart command issued successfully",
+                "STARTUP", m -> "Velocity restarted"),
+        p("Could not trigger Velocity restart",
+                "STARTUP", m -> "Velocity restart FAILED"),
+        p("Port 8080 is already in use",
+                "STARTUP", m -> "Spring Boot already running — skipping launch"),
+        p("Spring Boot started successfully",
+                "STARTUP", m -> "Spring Boot started"),
+        p("Spring Boot did not become ready",
+                "STARTUP", m -> "Spring Boot FAILED to start"),
+        p("Spring Boot path not found",
+                "STARTUP", m -> "Spring Boot path invalid — check config"),
+        p("DONE — all tasks complete",
+                "STARTUP", m -> "All tasks complete"),
+        p("INCOMPLETE — Velocity restart failed",
+                "STARTUP", m -> "INCOMPLETE — Velocity restart failed"),
+
+        // ── Kite authentication flow (AUTH) ───────────────────────────────────
+        p("Kite token already valid for today",
+                "AUTH", m -> "Kite token valid — login skipped"),
+        p("Kite token invalid \\(status=([^)]+)\\)",
+                "AUTH", m -> "Stale Kite token (" + m.group(1) + ") — re-authenticating"),
+        p("Starting Kite login flow in Edge",
+                "AUTH", m -> "Kite login starting"),
+        p("Navigated to Kite login page",
+                "AUTH", m -> "Kite login page loaded"),
+        p("Clicked 'SMS / email OTP'",
+                "AUTH", m -> "OTP sent to email"),
+        p("OTP received: (\\d{6})",
+                "AUTH", m -> "OTP received"),
+        p("OTP auto-submitted",
+                "AUTH", m -> "OTP submitted — form auto-redirected"),
+        p("Clicked Continue — waiting for redirect",
+                "AUTH", m -> "OTP submitted — waiting for redirect"),
+        p("Login successful — request token received",
+                "AUTH", m -> "Request token captured"),
+        p("Kite auth token saved successfully",
+                "AUTH", m -> "Auth token saved to Spring Boot"),
+        p("Kite connection verified",
+                "AUTH", m -> "Kite connection verified — OK"),
+        p("Kite connection test failed",
+                "AUTH", m -> "Kite connection FAILED"),
+        p("Automation complete — (\\d+) Nifty instruments",
+                "AUTH", m -> "Done — " + m.group(1) + " Nifty instruments loaded"),
+        p("Could not read OTP from Gmail",
+                "AUTH", m -> "Gmail OTP FAILED — login aborted"),
+        p("Kite login automation error: (.+)",
+                "AUTH", m -> "Login error: " + m.group(1).trim()),
+        p("Failed to get Kite login URL",
+                "AUTH", m -> "Spring Boot login URL fetch FAILED"),
+        p("Could not start Edge WebDriver",
+                "AUTH", m -> "Edge WebDriver not found — place msedgedriver.exe next to .exe")
+    );
+
     // ── Entry point ───────────────────────────────────────────────────────────
 
     public static void main(String[] args) throws Exception {
@@ -586,6 +733,7 @@ public class LogAggregatorService implements AutoCloseable {
                 }
                 .src.nQ { background: #1a2d4a; color: #58a6ff; border: 1px solid #1f6feb; }
                 .src.nv { background: #1a2f1a; color: #3fb950; border: 1px solid #2ea043; }
+                .src.ab { background: #2d1e0a; color: #f0883e; border: 1px solid #bd561d; }
                 .cat {
                     font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 4px;
                     flex-shrink: 0; letter-spacing: 0.4px; text-transform: uppercase;
@@ -658,6 +806,8 @@ public class LogAggregatorService implements AutoCloseable {
 
         <div class="filters" id="filters">
             <button class="chip on"  data-cat="ALL">All</button>
+            <button class="chip"     data-cat="STARTUP">Startup</button>
+            <button class="chip"     data-cat="AUTH">Auth</button>
             <button class="chip"     data-cat="TRADE">Trade</button>
             <button class="chip"     data-cat="ORDER">Orders</button>
             <button class="chip"     data-cat="SIGNAL">Signals</button>
@@ -690,7 +840,8 @@ public class LogAggregatorService implements AutoCloseable {
                 SYMBOL:   ['#0d2d1a','#39d353','#196c2e'],
                 SYSTEM:   ['#1c2128','#7d8590','#30363d'],
                 CRITICAL: ['#3d0000','#ff7b72','#8b0000'],
-                AUTH:     ['#1c2128','#7d8590','#30363d'],
+                STARTUP:  ['#0e2020','#56d364','#2ea043'],
+                AUTH:     ['#1e1530','#b392f0','#553098'],
             };
 
             let activeFilter = 'ALL';
