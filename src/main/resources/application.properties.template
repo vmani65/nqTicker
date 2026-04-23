@@ -10,7 +10,7 @@ accelpix.poll.interval.ms=250
 accelpix.http.timeout.ms=2000
 
 # SQLite output — path to the database file written by SqliteTickWriter
-sqlite.db.path=D:/Softwares/sqlite/nifty_ticks.db
+sqlite.db.path=C:/novaquant/data/sqlite/nifty_ticks.db
 
 # Monitoring dashboard port — http://localhost:<port>
 monitor.port=9191
@@ -22,9 +22,9 @@ open.buffer.port=9192
 novaquant.url=http://localhost:8080
 
 # signals.db — novaquant's SQLite database (contains rollover_day)
-signals.db.path=D:/Softwares/sqlite/signals.db
+signals.db.path=C:/novaquant/data/sqlite/signals.db
 
 # ── Log aggregator — mobile dashboard ────────────────────────────────────────
 log.aggregator.port=9195
-log.aggregator.nq.path=D:/projects/nQ-ticker/logs/gateway.log
-log.aggregator.nv.path=D:/projects/novaquant/logs/novaquant-app.log
+log.aggregator.nq.path=C:/novaquant/nq-ticker/logs/gateway.log
+log.aggregator.nv.path=C:/novaquant/novaquant-v3/logs/novaquant-app.log

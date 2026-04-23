@@ -6,7 +6,7 @@ Low-latency NSE market data feed. Polls AccelPix REST API every 250ms and publis
 
 ```
 AccelPix API  →  Gateway (writer)  →  Chronicle Queue  →  Consumer processes
-(REST/HTTPS)      polls 250ms          D:/novaquant/ticks   e.g. StrategyEngine
+(REST/HTTPS)      polls 250ms          C:/novaquant/data/ticks   e.g. StrategyEngine
 ```
 
 - **Gateway** (`GatewayMain`) is the single writer. It HTTP-polls AccelPix, parses JSON, and appends each tick to Chronicle Queue.
@@ -43,7 +43,7 @@ accelpix.http.timeout.ms=2000
 Requires Java 17+ and Maven 3.x.
 
 ```bash
-cd D:/projects/nQ-ticker
+cd C:/novaquant/nq-ticker
 mvn clean package
 ```
 
@@ -52,15 +52,15 @@ Output: `target/nq-ticker-1.0.0.jar` (fat jar, all deps bundled)
 ## Run
 
 ```bash
-cd D:/projects/nQ-ticker
+cd C:/novaquant/nq-ticker
 java -jar target/nq-ticker-1.0.0.jar
 ```
 
 No extra JVM flags needed — `Launcher.java` handles `--add-opens` automatically.
 
-Logs: `D:/projects/nQ-ticker/logs/gateway.log` (rolling daily, 30-day retention)
+Logs: `C:/novaquant/nq-ticker/logs/gateway.log` (rolling daily, 30-day retention)
 
-Queue: `D:/novaquant/ticks` (Chronicle memory-mapped files)
+Queue: `C:/novaquant/data/ticks` (Chronicle memory-mapped files)
 
 ## AccelPix JSON field mapping
 

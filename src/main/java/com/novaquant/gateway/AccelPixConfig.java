@@ -59,7 +59,7 @@ public final class AccelPixConfig {
 
     // ── SQLite output ─────────────────────────────────────────────────────────
     public static final String SQLITE_DB_PATH =
-            PROPS.getProperty("sqlite.db.path", "D:/Softwares/sqlite/nifty_ticks.db");
+            PROPS.getProperty("sqlite.db.path", "C:/novaquant/data/sqlite/nifty_ticks.db");
 
     // ── Monitor dashboard ─────────────────────────────────────────────────────
     public static final int MONITOR_PORT =
@@ -74,17 +74,17 @@ public final class AccelPixConfig {
             PROPS.getProperty("novaquant.url", "http://localhost:8080");
 
     public static final String SIGNALS_DB_PATH =
-            PROPS.getProperty("signals.db.path", "D:/Softwares/sqlite/signals.db");
+            PROPS.getProperty("signals.db.path", "C:/novaquant/data/sqlite/signals.db");
 
     // ── Log aggregator ────────────────────────────────────────────────────────
     public static final int    LOG_AGGREGATOR_PORT =
             Integer.parseInt(PROPS.getProperty("log.aggregator.port", "9195"));
 
     public static final String NQ_LOG_PATH =
-            PROPS.getProperty("log.aggregator.nq.path", "D:/projects/nQ-ticker/logs/gateway.log");
+            PROPS.getProperty("log.aggregator.nq.path", "C:/novaquant/nq-ticker/logs/gateway.log");
 
     public static final String NV_LOG_PATH =
-            PROPS.getProperty("log.aggregator.nv.path", "D:/projects/novaquant/logs/novaquant-app.log");
+            PROPS.getProperty("log.aggregator.nv.path", "C:/novaquant/novaquant-v3/logs/novaquant-app.log");
 
     public static final String AB_LOG_DIR =
             PROPS.getProperty("log.aggregator.ab.log.dir",
@@ -92,7 +92,7 @@ public final class AccelPixConfig {
 
     // ── Chronicle Queue ───────────────────────────────────────────────────────
     // Linux production: /dev/shm/novaquant/ticks  (RAM-backed tmpfs)
-    // Windows dev:      D:/novaquant/ticks         (D drive has space)
+    // Windows:          C:/novaquant/data/ticks
     public static final String QUEUE_PATH =
             System.getProperty("os.name").toLowerCase().contains("win")
                     ? "C:/novaquant/data/ticks"
