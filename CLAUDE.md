@@ -1,66 +1,122 @@
 # nQ-ticker
 
-Low-latency NSE market data feed. Polls AccelPix REST API every 250ms and publishes ticks to a Chronicle Queue ring buffer for downstream consumers.
+Low-latency NSE market data feed and trading co-process. Polls the AccelPix REST API every 250ms, publishes ticks to a Chronicle Queue ring buffer, and runs a set of business-logic consumers that integrate tightly with the **novaquant** order-execution service running alongside it.
 
-## What it does
+## Architecture
 
 ```
-AccelPix API  →  Gateway (writer)  →  Chronicle Queue  →  Consumer processes
-(REST/HTTPS)      polls 250ms          D:/novaquant/ticks   e.g. StrategyEngine
+                     AccelPix REST API (HTTPS, 250ms poll)
+                               │
+                               ▼
+                    ┌──────────────────────┐
+                    │  AccelPixGateway     │  single writer
+                    │  (GatewayMain)       │
+                    └──────────┬───────────┘
+                               │ ExcerptAppender
+                               ▼
+                    ┌──────────────────────┐
+                    │  Chronicle Queue     │  FAST_HOURLY roll
+                    │  D:/novaquant/ticks  │  (or /dev/shm on linux)
+                    └──────────┬───────────┘
+             ┌─────────────────┬─────────────────┐
+             ▼                 ▼                 ▼
+      SqliteTickWriter  ProfitRecenter    OpenBufferConsumer
+      + MonitorServer   Consumer          (9192, not auto-launched —
+      (9191)                               run separately if needed)
+
+                          LogAggregator (tails log files)
+                          (9195, mobile dashboard)
+
+                     novaquant (Spring) ◄── HTTP callbacks:
+                         :8080               /arm-buffer
+                                             /api/execute-close
+                                             /api/realize-profits
+                                             /api/rollover-trigger
 ```
 
-- **Gateway** (`GatewayMain`) is the single writer. It HTTP-polls AccelPix, parses JSON, and appends each tick to Chronicle Queue.
-- **Consumers** (`AbstractTickConsumer` subclasses) are separate JVM processes that read from the same queue files. Chronicle handles cursor persistence — consumers resume from the last read position on restart.
-- **StrategyEngine** is the example consumer. Currently just prints live LTP to the log.
+Five JVM processes run under one `java -jar`, spawned by `Launcher`:
+
+| Process | Main class | Role |
+|---|---|---|
+| `gateway` | `GatewayMain` | Polls AccelPix, writes ticks to Chronicle |
+| `sqlite` | `SqliteTickWriter` | Chronicle → SQLite + MonitorServer dashboard |
+| `recenter` | `ProfitRecenterConsumer` | Liquidity sentinel → fires recenter to novaquant |
+| `rollover` | `RolloverTriggerConsumer` | Daily 14:47 rollover check |
+| `log-aggregator` | `LogAggregatorService` | Tails nQ + novaquant logs, serves mobile dashboard |
+
+**`OpenBufferConsumer` is NOT auto-launched** — it has its own `main()` and a `/arm-buffer` HTTP endpoint on port 9192, but `Launcher` does not spawn it. Start it separately if you need the 9:15 AM buffered-exit flow.
+
+When `gateway` exits, `Launcher` brings down all consumers and exits.
 
 ## Key files
 
 | File | Purpose |
 |---|---|
-| `src/main/resources/application.properties` | All runtime config — API key, symbols, poll interval |
+| `src/main/resources/application.properties` | All runtime config — API key, symbols, paths, ports |
 | `src/main/resources/logback.xml` | Logging config — console + rolling file under `./logs/` |
-| `gateway/AccelPixConfig.java` | Loads properties and exposes constants |
-| `gateway/AccelPixGatewayService.java` | Core poll loop, HTTP client, Chronicle writer |
+| `gateway/AccelPixConfig.java` | Loads properties (bundled + optional external override) |
+| `gateway/AccelPixGatewayService.java` | Core poll loop, HTTP client, Chronicle writer, ATM resolution |
+| `gateway/AtmSymbolResolver.java` | Maps NIFTY LTP → current ATM CE/PE option symbol |
 | `gateway/GatewayMain.java` | Entry point for the gateway process |
-| `gateway/Launcher.java` | Self-relaunch trampoline — embeds `--add-opens` JVM flags so `java -jar` works without extra args |
-| `consumer/AbstractTickConsumer.java` | Base class for all queue readers |
-| `consumer/StrategyEngine.java` | Example consumer — prints NIFTY-1 LTP |
-| `model/QuoteResponse.java` | Jackson DTO mapping AccelPix JSON fields (`pr`=LTP, `bp`=bid, `ap`=ask) |
+| `gateway/Launcher.java` | Self-relaunch trampoline; spawns all 5 JVM processes |
+| `consumer/AbstractTickConsumer.java` | Base class — Chronicle tailer + cursor persistence |
+| `consumer/SqliteTickWriter.java` | Writes all ticks to SQLite (batched), hosts MonitorServer |
+| `consumer/ProfitRecenterConsumer.java` | Gate 1 + Gate 2 liquidity sentinel |
+| `consumer/OpenBufferConsumer.java` | 9:15 AM buffered long-exit — arms via `/arm-buffer` |
+| `consumer/RolloverTriggerConsumer.java` | Daily 14:47 IST rollover check |
+| `monitor/MonitorServer.java` | Live tick dashboard (NIFTY/CE/PE) at port 9191 |
+| `monitor/LogAggregatorService.java` | Tails both log files, serves mobile event timeline at 9195 |
+| `model/QuoteResponse.java` | Jackson DTO mapping AccelPix JSON fields |
 | `model/TickData.java` | Flat primitive struct written to/read from Chronicle (zero GC) |
 
-## Configuration — application.properties
+## Configuration
+
+### application.properties
+
+Bundled inside the jar. On the VM, place an external `application.properties` **in the JVM's current working directory** (i.e. wherever you `cd` before running `java -jar ...`) to override any values — only the keys you want to change need to be in the external file; others fall back to bundled defaults. The code path is `new File("application.properties")` in `AccelPixConfig.load()`, which resolves against the CWD.
 
 ```properties
+# AccelPix API
 accelpix.api.base.url=https://apidata.accelpix.in
 accelpix.api.key=<your key>
-accelpix.symbols=NIFTY-1          # comma-separated, max 20
+accelpix.symbols=NIFTY-1          # comma-separated, max 20 on the plan
 accelpix.poll.interval.ms=250
 accelpix.http.timeout.ms=2000
+
+# SQLite (written by SqliteTickWriter; read by several consumers)
+sqlite.db.path=D:/Softwares/sqlite/nifty_ticks.db
+signals.db.path=D:/Softwares/sqlite/signals.db
+
+# novaquant integration
+novaquant.url=http://localhost:8080
+
+# Ports
+monitor.port=9191                 # MonitorServer tick dashboard
+open.buffer.port=9192             # OpenBufferConsumer /arm-buffer endpoint
+log.aggregator.port=9195          # LogAggregatorService mobile dashboard
+
+# Log aggregator (tailed files)
+log.aggregator.nq.path=D:/projects/nQ-ticker/logs/gateway.log
+log.aggregator.nv.path=D:/projects/novaquant/logs/novaquant-app.log
 ```
 
-## Build
+The API key is gitignored (`application.properties` itself is ignored; commit only `application.properties.template`).
+
+## Build & Run
 
 Requires Java 17+ and Maven 3.x.
 
 ```bash
 cd D:/projects/nQ-ticker
 mvn clean package
-```
-
-Output: `target/nq-ticker-1.0.0.jar` (fat jar, all deps bundled)
-
-## Run
-
-```bash
-cd D:/projects/nQ-ticker
 java -jar target/nq-ticker-1.0.0.jar
 ```
 
-No extra JVM flags needed — `Launcher.java` handles `--add-opens` automatically.
+`Launcher` embeds the `--add-opens` JVM flags Chronicle needs, and sets `-Duser.timezone=Asia/Kolkata` on all child JVMs. No extra flags required.
 
-Logs: `D:/projects/nQ-ticker/logs/gateway.log` (rolling daily, 30-day retention)
+Logs: `./logs/gateway.log` — rolling daily, all processes log to the same file via logback.
 
-Queue: `D:/novaquant/ticks` (Chronicle memory-mapped files)
+Queue: `D:/novaquant/ticks` on Windows, `/dev/shm/novaquant/ticks` on Linux (auto-detected by `AccelPixConfig`).
 
 ## AccelPix JSON field mapping
 
@@ -81,12 +137,144 @@ AccelPix uses non-standard field names. Actual mapping confirmed from live API:
 
 ## Chronicle Queue notes
 
-- **One writer rule**: only `AccelPixGatewayService` may create an `ExcerptAppender`. Never instantiate one in a consumer.
+- **One writer rule**: only `AccelPixGatewayService` may create an `ExcerptAppender`. Never in a consumer.
 - Roll cycle: `FAST_HOURLY` — new queue file every hour.
 - On Linux production, point `QUEUE_PATH` to `/dev/shm/novaquant/ticks` (RAM-backed tmpfs) for lowest latency.
-- Consumer cursor position is persisted by name (`consumerId()`). Restart-safe — no ticks lost.
+- Consumer cursor position is persisted by `consumerId()`. Restart-safe — no ticks lost.
+- On every tick `onTick()` is called with a **reused** `TickData` instance — do not hold references across calls.
 
-## Adding a new consumer
+## Gateway details (`AccelPixGatewayService`)
+
+- HTTP `GET /quote?symbols=...` every 250ms using OkHttp (with a trust-all SSL context — AccelPix uses a cert not in the default JDK trust store).
+- Symbols tracked dynamically:
+  - `NIFTY-1` (futures, always)
+  - The current **ATM CE + PE** (resolved from NIFTY-1 LTP on each tick via `AtmSymbolResolver`)
+  - Any **live position symbols** (CE/PE legs from `WEEKLY_ORDER_BOOK` JOIN `TRADE` WHERE `LIVE`)
+- ATM strike is recomputed on every NIFTY-1 tick; new CE/PE added to the poll set the moment strike changes.
+- Live position symbols refreshed every 30 seconds from signals.db.
+- Logs appear at DEBUG (muted by default) to avoid per-tick noise.
+
+## ProfitRecenterConsumer — two-gate liquidity sentinel
+
+Protects against **deep ITM illiquidity** when a large NIFTY move pushes a CE/PE position far ITM. At that point spreads explode and market depth dries up — exactly the wrong moment to try to close. This consumer fires a pre-emptive recenter (close at current prices, reopen at new ATM) **before** illiquidity becomes severe.
+
+### Gate 1 — Profit threshold (NIFTY-1 ticks)
+- Computes `profit = ltp - entryPrice` (LONG) or `entryPrice - ltp` (SHORT) on every NIFTY-1 tick.
+- Opens only when `profit > 500pts`.
+- Baseline: `lastRecenterLtp` (in-memory) if set, else `cachedEntryPrice` from signals.db.
+- signals.db refreshed every 30s (`TRADE` WHERE `TRADE_STATUS='LIVE'`).
+
+### Gate 2 — Liquidity state machine (CE/PE ticks)
+
+Runs only when Gate 1 is open. Classifies each live leg into one of five states (priority order):
+
+| State | Condition | Action |
+|---|---|---|
+| `SPREAD_EXPLODING` | spread increased >1% across last 5 ticks | Fire immediately (pre-emptive) |
+| `LTP_STALE_NO_BOOK` | LTP stale >10s AND bid/ask stale | Fire immediately (true illiquidity) |
+| `SPREAD_WIDE` | spread ≥2% continuously for >30s | Fire after confirmation |
+| `LTP_STALE_BOOK_PRESENT` | LTP stale but book updating | Wait (market repricing) |
+| `LIQUID` | all normal | No action |
+
+### On fire — `callRealizeProfits(niftyLtp)`
+- `GET {novaquant.url}/api/realize-profits?currentPrice={niftyLtp}`
+- Sets `lastRecenterLtp = niftyLtp` (new baseline effective immediately — doesn't wait for DB refresh)
+- Forces DB refresh on next tick
+- Resets `gate1Open = false`
+- 10-minute cooldown before next fire
+- `AtomicBoolean recenterInFlight` prevents concurrent HTTP calls
+
+### Guards
+- Market hours only: 09:15–15:20 IST
+- **Open-settle window**: Gate 2 is suppressed before 09:25 IST — at open on a gap-up day, wide spreads and stale LTPs are normal price discovery, not illiquidity. Firing here would execute into the worst possible conditions.
+- Skips rollover window: 14:44–14:50
+- Before each fire, re-queries `TRADE_STATUS='LIVE'` from signals.db — aborts if trade was closed by novaquant in the last 30s (between cache refresh and fire).
+
+## OpenBufferConsumer — 9:15 AM long-exit buffer
+
+Backtest-validated: buffering long exits for ~14 minutes (or until a 0.06% upside target is hit) beats immediate open exit by ~2.31 pts/trade across 60 trades.
+
+### Flow
+1. AFL fires longExit at 9:15 → novaquant detects the 9:15 timestamp.
+2. novaquant calls `GET http://localhost:9192/arm-buffer?openPrice={open}`.
+3. Consumer arms: `target = round(openPrice × 1.0006 / 0.05) × 0.05`.
+4. On every NIFTY-1 tick:
+   - If `ltp >= target` → fire `/api/execute-close` (target hit)
+   - If time `>= 09:28:59 IST` → fire `/api/execute-close` (deadline fallback)
+5. novaquant's `/api/execute-close` closes the trade directly.
+
+Short exits are never buffered — novaquant closes them immediately without involving this consumer.
+
+## RolloverTriggerConsumer — daily 14:47 IST check
+
+- Scheduled once per day; not tick-driven.
+- Reads `rollover_day` from `SYMBOL` table in signals.db.
+- If today matches, reads latest NIFTY-1 LTP from nifty_ticks.db and calls `GET /api/rollover-trigger?currentPrice={ltp}`.
+- Reschedules for the next day regardless of outcome.
+
+## LogAggregatorService — mobile event dashboard
+
+A log-tailing dashboard that aggregates business events from **both** nQ-ticker and novaquant log files into a single mobile-optimised timeline. Port `9195`.
+
+### How it works
+- Two tailer threads (`log-tailer-nq`, `log-tailer-nv`) read each log file incrementally (`RandomAccessFile`, 250ms poll).
+- Handles log rotation automatically (detects file shrink/restart).
+- Each line is matched against a curated pattern list — only meaningful business events are extracted; raw log noise is discarded.
+- Events from both files are merged chronologically by parsed timestamp.
+- Last 24h or 600 events kept in memory; pruned on each insert.
+
+### Categories
+`GATEWAY`, `RECENTER`, `LIQUIDITY`, `BUFFER`, `ROLLOVER`, `SIGNAL`, `TRADE`, `ORDER`, `SYMBOL`, `SYSTEM`, `CRITICAL`.
+
+### Active-state banners
+The dashboard shows pulsing banners at the top whenever the system is in a **waiting** state spanning the two apps:
+
+- **Gate 1 Open** — recenter monitoring liquidity on CE/PE
+- **Buffer Active** — nQ monitoring NIFTY for target or 09:28:59 deadline
+- **Realizing Profits** — novaquant mid-recenter (close + reopen)
+
+Banners are derived from paired start/end events and clear automatically.
+
+### Symbol header
+Top of the dashboard shows live config read directly from signals.db `SYMBOL` table:
+
+```
+thisWeek: NIFTY26JAN  |  rollover: NIFTY26FEB  |  rolloverDay: 2026-01-30
+```
+
+`rollover_day` is stored as epoch-ms in the DB; formatted to `yyyy-MM-dd` IST for display.
+
+### HTTP endpoints
+- `GET /` — mobile dashboard (dark theme, responsive)
+- `GET /api/events?since={ts}&cat={cat}` — JSON events, incremental
+- `GET /api/state` — active banner state
+- `GET /api/symbols` — thisWeek/rollover/rolloverDay from signals.db
+
+### Access
+- On the host: `http://localhost:9195`
+- On phone (same WiFi): `http://<machine-ip>:9195`
+- VM: open port 9195 in firewall, then `http://<vm-ip>:9195`
+
+No native mobile app — it's a responsive web page. Auto-refreshes state+events every 2s, symbols every 30s.
+
+## MonitorServer — live tick dashboard
+
+Embedded inside `SqliteTickWriter` (port 9191). Three-column layout: NIFTY-1 | ATM CE | ATM PE. Each column shows live LTP, volume, OI, and the last 50 ticks. Status badges for streaming health and DB coverage for today.
+
+## Integration points with novaquant
+
+| Direction | Endpoint | Purpose |
+|---|---|---|
+| nQ → nv | `/api/realize-profits?currentPrice=` | Fired by ProfitRecenterConsumer |
+| nQ → nv | `/api/execute-close?currentPrice=` | Fired by OpenBufferConsumer on target hit / deadline |
+| nQ → nv | `/api/rollover-trigger?currentPrice=` | Fired by RolloverTriggerConsumer at 14:47 |
+| nv → nQ | `GET :9192/arm-buffer?openPrice=` | Arms OpenBufferConsumer at 9:15 long exit |
+
+Shared SQLite databases:
+- `nifty_ticks.db` — written by `SqliteTickWriter`, read by `RolloverTriggerConsumer`
+- `signals.db` — **owned by novaquant**; nQ-ticker reads `TRADE`, `WEEKLY_ORDER_BOOK`, `SYMBOL` tables read-only
+
+## Adding a new tick consumer
 
 ```java
 public class MyConsumer extends AbstractTickConsumer {
@@ -104,3 +292,10 @@ public class MyConsumer extends AbstractTickConsumer {
     }
 }
 ```
+
+To have it auto-start under `java -jar`, add a mode branch in `Launcher`:
+
+```java
+case "my-consumer" -> MyConsumer.main(args);
+```
+and spawn a `Process` for it alongside the others.

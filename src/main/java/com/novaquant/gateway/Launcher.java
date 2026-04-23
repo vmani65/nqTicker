@@ -15,11 +15,15 @@ import java.util.List;
 /**
  * Self-relaunch trampoline — embeds JVM flags so plain "java -jar" works.
  *
- * Launches four child processes in parallel:
- *   gateway  — AccelPix poller + Chronicle writer (GatewayMain)
- *   sqlite   — Chronicle reader + SQLite writer  (SqliteTickWriter)
- *   rollover — Weekly rollover trigger            (RolloverTriggerConsumer)
- *   recenter — Profit recenter monitor            (ProfitRecenterConsumer)
+ * Launches five child processes in parallel:
+ *   gateway        — AccelPix poller + Chronicle writer   (GatewayMain)
+ *   sqlite         — Chronicle reader + SQLite writer     (SqliteTickWriter)
+ *   rollover       — Daily 14:47 rollover trigger          (RolloverTriggerConsumer)
+ *   recenter       — Profit recenter liquidity sentinel    (ProfitRecenterConsumer)
+ *   log-aggregator — Tails both log files, mobile dashboard (LogAggregatorService)
+ *
+ * NOTE: OpenBufferConsumer is NOT launched here — it has its own main() and must
+ * be started separately if the 9:15 AM buffered-exit flow is needed.
  *
  * When the gateway exits, all consumers are stopped and this process exits.
  */
