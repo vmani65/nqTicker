@@ -5,11 +5,21 @@ import com.novaquant.model.TickData;
 import com.novaquant.monitor.MonitorServer;
 
 import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Writes ticks to SQLite at {@link AccelPixConfig#SQLITE_DB_PATH}.
  * Captures: NIFTY-1 (spot/futures) + the ATM CE + ATM PE (added dynamically by gateway).
  * Also runs the monitoring dashboard at http://localhost:{@link AccelPixConfig#MONITOR_PORT}
+ *
+ * onTick() is kept to two cheap operations: update the in-memory monitor buffer and
+ * enqueue a snapshot. All SQLite I/O runs on a dedicated background thread so the
+ * Chronicle hot path never blocks on disk.
  *
  * Schema:
  *   sym   TEXT     — symbol (NIFTY-1, NIFTY26413xxxCE, etc.)
@@ -17,17 +27,20 @@ import java.sql.*;
  *   ltp   REAL
  *   vol   INTEGER
  *   oi    INTEGER
- *
- * Batches 20 inserts per transaction (~5 s at 250 ms poll × 3 symbols).
  */
 public class SqliteTickWriter extends AbstractTickConsumer {
 
     private static final int BATCH_SIZE = 20;
 
-    private final Connection        conn;
-    private final PreparedStatement insert;
-    private final MonitorServer     monitor;
-    private       int               pending = 0;
+    private record TickSnapshot(String symbol, long tsMs, double ltp, long volume, long oi) {}
+
+    private final Connection                       conn;
+    private final PreparedStatement                insert;
+    private final MonitorServer                    monitor;
+    private final ArrayBlockingQueue<TickSnapshot> writeQueue  = new ArrayBlockingQueue<>(2000);
+    private final ExecutorService                  sqlWriter   =
+            Executors.newSingleThreadExecutor(r -> new Thread(r, "sqlite-bg-writer"));
+    private volatile boolean                       writerRunning = true;
 
     public SqliteTickWriter() throws Exception {
         conn = DriverManager.getConnection("jdbc:sqlite:" + AccelPixConfig.SQLITE_DB_PATH);
@@ -44,9 +57,8 @@ public class SqliteTickWriter extends AbstractTickConsumer {
                         vol   INTEGER NOT NULL,
                         oi    INTEGER NOT NULL
                     )""");
-            // Migrate: add sym column if upgrading from the old single-symbol schema
             try { st.execute("ALTER TABLE nifty_ticks ADD COLUMN sym TEXT NOT NULL DEFAULT 'NIFTY-1'"); }
-            catch (SQLException ignored) {} // column already exists — safe to ignore
+            catch (SQLException ignored) {}
             st.execute("CREATE INDEX IF NOT EXISTS idx_sym_ts ON nifty_ticks(sym, ts_ms)");
         }
 
@@ -55,6 +67,7 @@ public class SqliteTickWriter extends AbstractTickConsumer {
                 "INSERT INTO nifty_ticks(sym,ts_ms,ltp,vol,oi) VALUES(?,?,?,?,?)");
 
         monitor = new MonitorServer();
+        sqlWriter.submit(this::writeLoop);
     }
 
     @Override protected String consumerId() { return "sqlite-writer"; }
@@ -62,36 +75,46 @@ public class SqliteTickWriter extends AbstractTickConsumer {
 
     @Override
     protected void onTick(TickData tick) {
-        try {
-            long tsMs = System.currentTimeMillis();
-            insert.setString(1, tick.symbol);
-            insert.setLong  (2, tsMs);
-            insert.setDouble(3, tick.ltp);
-            insert.setLong  (4, tick.volume);
-            insert.setLong  (5, tick.oi);
-            insert.addBatch();
-
-            monitor.onTick(tsMs, tick.symbol, tick.ltp);
-
-            if (++pending >= BATCH_SIZE) flush();
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
+        long tsMs = System.currentTimeMillis();
+        monitor.onTick(tsMs, tick.symbol, tick.ltp, tick.volume, tick.oi);
+        writeQueue.offer(new TickSnapshot(tick.symbol, tsMs, tick.ltp, tick.volume, tick.oi));
     }
 
-    private void flush() throws SQLException {
-        insert.executeBatch();
-        conn.commit();
-        pending = 0;
+    private void writeLoop() {
+        List<TickSnapshot> batch = new ArrayList<>(BATCH_SIZE);
+        try {
+            while (writerRunning || !writeQueue.isEmpty()) {
+                TickSnapshot head = writeQueue.poll(200, TimeUnit.MILLISECONDS);
+                if (head == null) continue;
+                batch.clear();
+                batch.add(head);
+                writeQueue.drainTo(batch, BATCH_SIZE - 1);
+                for (TickSnapshot s : batch) {
+                    insert.setString(1, s.symbol());
+                    insert.setLong  (2, s.tsMs());
+                    insert.setDouble(3, s.ltp());
+                    insert.setLong  (4, s.volume());
+                    insert.setLong  (5, s.oi());
+                    insert.addBatch();
+                }
+                insert.executeBatch();
+                conn.commit();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (SQLException e) {
+            throw new RuntimeException("SQLite write loop failed", e);
+        }
     }
 
     @Override
     public void close() {
-        super.close();
-        try { Thread.sleep(100); } catch (InterruptedException ignored) {}
-        try { if (pending > 0) flush(); } catch (SQLException ignored) {}
-        try { insert.close(); }          catch (SQLException ignored) {}
-        try { conn.close();   }          catch (SQLException ignored) {}
+        super.close();                // stop Chronicle consumer — no more offer() calls
+        writerRunning = false;        // signal writeLoop to drain and exit
+        sqlWriter.shutdown();
+        try { sqlWriter.awaitTermination(3, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        try { insert.close(); } catch (SQLException ignored) {}
+        try { conn.close();   } catch (SQLException ignored) {}
         monitor.close();
     }
 

@@ -10,7 +10,13 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Embedded HTTP monitoring dashboard at http://localhost:{@link AccelPixConfig#MONITOR_PORT}
@@ -29,8 +35,28 @@ public class MonitorServer implements AutoCloseable {
     private volatile String lastCeSym  = "";
     private volatile String lastPeSym  = "";
 
+    private record TickRow(long tsMs, double ltp, long vol, long oi) {}
+
+    private final Object              niftyLock = new Object();
+    private final Object              ceLock    = new Object();
+    private final Object              peLock    = new Object();
+    private final ArrayDeque<TickRow> niftyBuf  = new ArrayDeque<>(51);
+    private final ArrayDeque<TickRow> ceBuf     = new ArrayDeque<>(51);
+    private final ArrayDeque<TickRow> peBuf     = new ArrayDeque<>(51);
+
     private final HttpServer server;
     private final Connection db;
+
+    private final AtomicReference<String> statusCache = new AtomicReference<>(
+            "{\"streaming\":false,\"lastLtp\":0,\"lastTickTime\":\"\"," +
+            "\"dbOk\":false,\"dbPartial\":false,\"dbDetail\":\"Initialising...\"," +
+            "\"niftyCount\":0,\"totalCount\":0,\"atmCe\":\"\",\"atmPe\":\"\"}");
+    private final ScheduledExecutorService statusScheduler =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "monitor-status");
+                t.setDaemon(true);
+                return t;
+            });
 
     public MonitorServer() throws Exception {
         db = DriverManager.getConnection("jdbc:sqlite:" + AccelPixConfig.SQLITE_DB_PATH);
@@ -44,98 +70,114 @@ public class MonitorServer implements AutoCloseable {
         server.createContext("/api/ticks",  this::handleTicks);
         server.setExecutor(Executors.newSingleThreadExecutor());
         server.start();
+
+        statusScheduler.scheduleAtFixedRate(this::refreshStatusCache, 0, 3, TimeUnit.SECONDS);
     }
 
     /** Called by SqliteTickWriter on every tick received from Chronicle. */
-    public void onTick(long tsMs, String sym, double ltp) {
-        if ("NIFTY-1".equals(sym)) { lastTickMs = tsMs; lastLtp = ltp; }
-        else if (sym.endsWith("CE")) lastCeSym = sym;
-        else if (sym.endsWith("PE")) lastPeSym = sym;
+    public void onTick(long tsMs, String sym, double ltp, long vol, long oi) {
+        TickRow row = new TickRow(tsMs, ltp, vol, oi);
+        if ("NIFTY-1".equals(sym)) {
+            lastTickMs = tsMs; lastLtp = ltp;
+            synchronized (niftyLock) { pushRow(niftyBuf, row); }
+        } else if (sym.endsWith("CE")) {
+            lastCeSym = sym;
+            synchronized (ceLock) { pushRow(ceBuf, row); }
+        } else if (sym.endsWith("PE")) {
+            lastPeSym = sym;
+            synchronized (peLock) { pushRow(peBuf, row); }
+        }
+    }
+
+    private static void pushRow(ArrayDeque<TickRow> buf, TickRow row) {
+        buf.addFirst(row);
+        if (buf.size() > 50) buf.removeLast();
     }
 
     // ── Handlers ───────────────────────────────────────────────────────────────
 
     private void handleStatus(HttpExchange ex) throws IOException {
-        LocalDate today      = LocalDate.now(IST);
-        long      marketOpen = today.atTime(9, 15).atZone(IST).toInstant().toEpochMilli();
-        long      mktClose   = today.atTime(15, 30).atZone(IST).toInstant().toEpochMilli();
-        long      now        = System.currentTimeMillis();
-        String    todayStr   = today.format(DATE_FMT);
+        send(ex, "application/json", statusCache.get());
+    }
 
-        long niftyCount = 0, minTs = 0, maxTs = 0;
-        try (PreparedStatement ps = db.prepareStatement(
-                "SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM nifty_ticks " +
-                "WHERE sym='NIFTY-1' AND date(ts_ms/1000,'unixepoch','+05:30')=?")) {
-            ps.setString(1, todayStr);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) { niftyCount = rs.getLong(1); minTs = rs.getLong(2); maxTs = rs.getLong(3); }
-        } catch (SQLException ignored) {}
+    private void refreshStatusCache() {
+        try {
+            LocalDate today      = LocalDate.now(IST);
+            long      todayStart = today.atStartOfDay(IST).toInstant().toEpochMilli();
+            long      todayEnd   = today.plusDays(1).atStartOfDay(IST).toInstant().toEpochMilli();
+            long      marketOpen = today.atTime(9, 15).atZone(IST).toInstant().toEpochMilli();
+            long      mktClose   = today.atTime(15, 30).atZone(IST).toInstant().toEpochMilli();
+            long      now        = System.currentTimeMillis();
 
-        long totalCount = 0;
-        try (PreparedStatement ps = db.prepareStatement(
-                "SELECT COUNT(*) FROM nifty_ticks WHERE date(ts_ms/1000,'unixepoch','+05:30')=?")) {
-            ps.setString(1, todayStr);
-            ResultSet rs = ps.executeQuery();
-            if (rs.next()) totalCount = rs.getLong(1);
-        } catch (SQLException ignored) {}
+            long niftyCount = 0, minTs = 0, maxTs = 0;
+            try (PreparedStatement ps = db.prepareStatement(
+                    "SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM nifty_ticks " +
+                    "WHERE sym='NIFTY-1' AND ts_ms >= ? AND ts_ms < ?")) {
+                ps.setLong(1, todayStart);
+                ps.setLong(2, todayEnd);
+                ResultSet rs = ps.executeQuery();
+                if (rs.next()) { niftyCount = rs.getLong(1); minTs = rs.getLong(2); maxTs = rs.getLong(3); }
+            } catch (SQLException ignored) {}
 
-        boolean streaming = lastTickMs > now - 3000;
-        boolean dbOk, dbPartial;
-        String  dbDetail;
+            long totalCount = 0;
+            try (PreparedStatement ps = db.prepareStatement(
+                    "SELECT COUNT(*) FROM nifty_ticks WHERE ts_ms >= ? AND ts_ms < ?")) {
+                ps.setLong(1, todayStart);
+                ps.setLong(2, todayEnd);
+                ResultSet rs = ps.executeQuery();
+                if (rs.next()) totalCount = rs.getLong(1);
+            } catch (SQLException ignored) {}
 
-        if (niftyCount == 0) {
-            dbOk = false; dbPartial = false; dbDetail = "No records for today";
-        } else {
-            String firstIst = Instant.ofEpochMilli(minTs).atZone(IST).format(TIME_FMT);
-            String lastIst  = Instant.ofEpochMilli(maxTs).atZone(IST).format(TIME_FMT);
-            dbDetail = firstIst + " \u2192 " + lastIst;
-            boolean hasOpen  = minTs <= marketOpen + 60_000;
-            boolean hasClose = maxTs >= mktClose   - 60_000;
-            dbOk      = hasOpen && (now > mktClose ? hasClose : true);
-            dbPartial = !dbOk;
-        }
+            boolean streaming = lastTickMs > now - 3000;
+            boolean dbOk, dbPartial;
+            String  dbDetail;
 
-        String lastTickTime = lastTickMs == 0 ? ""
-                : Instant.ofEpochMilli(lastTickMs).atZone(IST).format(TIME_FMT);
+            if (niftyCount == 0) {
+                dbOk = false; dbPartial = false; dbDetail = "No records for today";
+            } else {
+                String firstIst = Instant.ofEpochMilli(minTs).atZone(IST).format(TIME_FMT);
+                String lastIst  = Instant.ofEpochMilli(maxTs).atZone(IST).format(TIME_FMT);
+                dbDetail = firstIst + " \u2192 " + lastIst;
+                boolean hasOpen  = minTs <= marketOpen + 60_000;
+                boolean hasClose = maxTs >= mktClose   - 60_000;
+                dbOk      = hasOpen && (now > mktClose ? hasClose : true);
+                dbPartial = !dbOk;
+            }
 
-        String json = String.format(
-                "{\"streaming\":%b,\"lastLtp\":%.2f,\"lastTickTime\":\"%s\"," +
-                "\"dbOk\":%b,\"dbPartial\":%b,\"dbDetail\":\"%s\"," +
-                "\"niftyCount\":%d,\"totalCount\":%d," +
-                "\"atmCe\":\"%s\",\"atmPe\":\"%s\"}",
-                streaming, lastLtp, lastTickTime,
-                dbOk, dbPartial, dbDetail,
-                niftyCount, totalCount, lastCeSym, lastPeSym);
+            String lastTickTime = lastTickMs == 0 ? ""
+                    : Instant.ofEpochMilli(lastTickMs).atZone(IST).format(TIME_FMT);
 
-        send(ex, "application/json", json);
+            statusCache.set(String.format(
+                    "{\"streaming\":%b,\"lastLtp\":%.2f,\"lastTickTime\":\"%s\"," +
+                    "\"dbOk\":%b,\"dbPartial\":%b,\"dbDetail\":\"%s\"," +
+                    "\"niftyCount\":%d,\"totalCount\":%d," +
+                    "\"atmCe\":\"%s\",\"atmPe\":\"%s\"}",
+                    streaming, lastLtp, lastTickTime,
+                    dbOk, dbPartial, dbDetail,
+                    niftyCount, totalCount, lastCeSym, lastPeSym));
+        } catch (Exception ignored) {}
     }
 
     private void handleTicks(HttpExchange ex) throws IOException {
-        String ceSym = lastCeSym;
-        String peSym = lastPeSym;
-
-        String json = "{\"nifty\":" + queryTicks("NIFTY-1") +
-                      ",\"ce\":"    + (ceSym.isEmpty() ? "[]" : queryTicks(ceSym)) +
-                      ",\"pe\":"    + (peSym.isEmpty() ? "[]" : queryTicks(peSym)) + "}";
-
+        String json = "{\"nifty\":" + serializeBuf(niftyBuf, niftyLock) +
+                      ",\"ce\":"    + serializeBuf(ceBuf, ceLock) +
+                      ",\"pe\":"    + serializeBuf(peBuf, peLock) + "}";
         send(ex, "application/json", json);
     }
 
-    private String queryTicks(String sym) {
+    private String serializeBuf(ArrayDeque<TickRow> buf, Object lock) {
+        List<TickRow> snap;
+        synchronized (lock) { snap = new ArrayList<>(buf); }
+        if (snap.isEmpty()) return "[]";
         StringBuilder sb = new StringBuilder("[");
-        try (PreparedStatement ps = db.prepareStatement(
-                "SELECT ts_ms,ltp,vol,oi FROM nifty_ticks WHERE sym=? ORDER BY ts_ms DESC LIMIT 50")) {
-            ps.setString(1, sym);
-            ResultSet rs = ps.executeQuery();
-            boolean first = true;
-            while (rs.next()) {
-                if (!first) sb.append(',');
-                first = false;
-                String time = Instant.ofEpochMilli(rs.getLong(1)).atZone(IST).format(TIME_FMT);
-                sb.append(String.format("{\"time\":\"%s\",\"ltp\":%.2f,\"vol\":%d,\"oi\":%d}",
-                        time, rs.getDouble(2), rs.getLong(3), rs.getLong(4)));
-            }
-        } catch (SQLException ignored) {}
+        boolean first = true;
+        for (TickRow r : snap) {
+            if (!first) sb.append(',');
+            first = false;
+            String time = Instant.ofEpochMilli(r.tsMs()).atZone(IST).format(TIME_FMT);
+            sb.append(String.format("{\"time\":\"%s\",\"ltp\":%.2f,\"vol\":%d,\"oi\":%d}",
+                    time, r.ltp(), r.vol(), r.oi()));
+        }
         return sb.append(']').toString();
     }
 
@@ -148,6 +190,7 @@ public class MonitorServer implements AutoCloseable {
 
     @Override
     public void close() {
+        statusScheduler.shutdownNow();
         server.stop(0);
         try { db.close(); } catch (SQLException ignored) {}
     }
@@ -415,75 +458,66 @@ public class MonitorServer implements AutoCloseable {
                     return fmtN(n);
                 };
 
-                function fillCol(prefix, rows, sym) {
-                    if (sym !== undefined)
-                        document.getElementById(prefix + '-sym').textContent = sym || '—';
-
+                function fillCol(prefix, rows) {
                     const tbody = document.getElementById(prefix + '-rows');
                     if (!rows || rows.length === 0) {
                         tbody.innerHTML = '<tr><td colspan="3" class="no-data">Waiting for data…</td></tr>';
                         return;
                     }
-
                     const latest = rows[0], prev = rows[1];
                     const cls = prev ? (latest.ltp > prev.ltp ? 'up' : latest.ltp < prev.ltp ? 'down' : '') : '';
-
-                    document.getElementById(prefix + '-ltp').className  = 'ltp ' + cls;
-                    document.getElementById(prefix + '-ltp').textContent = latest.ltp.toFixed(2);
+                    document.getElementById(prefix + '-ltp').className   = 'ltp ' + cls;
+                    document.getElementById(prefix + '-ltp').textContent  = latest.ltp.toFixed(2);
                     document.getElementById(prefix + '-time').textContent = latest.time;
                     document.getElementById(prefix + '-vol').textContent  = fmtV(latest.vol);
                     document.getElementById(prefix + '-oi').textContent   = fmtV(latest.oi);
-
                     tbody.innerHTML = rows.map((r, i) => {
-                        const nx  = rows[i + 1];
-                        const c   = nx ? (r.ltp > nx.ltp ? 'up' : r.ltp < nx.ltp ? 'down' : '') : '';
-                        return `<tr>
-                            <td>${r.time}</td>
-                            <td class="${c}">${r.ltp.toFixed(2)}</td>
-                            <td>${fmtV(r.vol)}</td>
-                        </tr>`;
+                        const nx = rows[i + 1];
+                        const c  = nx ? (r.ltp > nx.ltp ? 'up' : r.ltp < nx.ltp ? 'down' : '') : '';
+                        return `<tr><td>${r.time}</td><td class="${c}">${r.ltp.toFixed(2)}</td><td>${fmtV(r.vol)}</td></tr>`;
                     }).join('');
                 }
 
-                async function refresh() {
+                async function refreshTicks() {
                     try {
-                        const [s, t] = await Promise.all([
-                            fetch('/api/status').then(r => r.json()),
-                            fetch('/api/ticks').then(r => r.json())
-                        ]);
-
+                        const t = await fetch('/api/ticks').then(r => r.json());
                         document.getElementById('updated').textContent =
                             new Date().toLocaleTimeString('en-IN', {hour12:false, timeZone:'Asia/Kolkata'});
+                        fillCol('n',  t.nifty);
+                        fillCol('ce', t.ce);
+                        fillCol('pe', t.pe);
+                    } catch(e) {
+                        document.getElementById('updated').textContent = 'Connection lost — retrying…';
+                    }
+                }
 
+                async function refreshStatus() {
+                    try {
+                        const s = await fetch('/api/status').then(r => r.json());
                         const live = s.streaming;
                         document.getElementById('stream-badge').innerHTML =
                             `<span class="badge ${live ? 'live' : 'dead'}">
                                 <span class="dot ${live ? 'green' : 'red'}"></span>
                                 ${live ? 'LIVE' : 'DISCONNECTED'}
                              </span>`;
-
                         const dbCls  = s.dbOk ? 'ok' : (s.dbPartial ? 'partial' : 'none');
                         const dbDot  = s.dbOk ? 'green' : (s.dbPartial ? 'yellow' : 'gray');
                         const dbText = s.dbOk ? 'DB OK' : (s.dbPartial ? 'PARTIAL' : 'NO DATA');
                         document.getElementById('db-badge').innerHTML =
                             `<span class="badge ${dbCls}"><span class="dot ${dbDot}"></span>${dbText}</span>`;
-
                         document.getElementById('db-detail').textContent   = s.dbDetail   || '—';
                         document.getElementById('nifty-count').textContent = fmtN(s.niftyCount || 0) + ' rows';
                         document.getElementById('opt-count').textContent   = fmtN((s.totalCount||0) - (s.niftyCount||0)) + ' rows';
                         document.getElementById('total-count').textContent = fmtN(s.totalCount || 0) + ' rows';
-
-                        fillCol('n',  t.nifty, undefined);
-                        fillCol('ce', t.ce, s.atmCe);
-                        fillCol('pe', t.pe, s.atmPe);
-
-                    } catch(e) {
-                        document.getElementById('updated').textContent = 'Connection lost — retrying…';
-                    }
+                        document.getElementById('ce-sym').textContent = s.atmCe || '—';
+                        document.getElementById('pe-sym').textContent = s.atmPe || '—';
+                    } catch(e) {}
                 }
 
-                refresh();
-                setInterval(refresh, 1000);
+                refreshTicks();
+                refreshStatus();
+                setInterval(refreshTicks,  250);
+                setInterval(refreshStatus, 2000);
             </script>
         </body>
         </html>
