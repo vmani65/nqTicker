@@ -360,8 +360,14 @@ public class LogAggregatorService implements AutoCloseable {
     // ── nQ-ticker patterns ────────────────────────────────────────────────────
 
     private static final List<LogPattern> NQ_PATTERNS = List.of(
-        p("Gateway initialised.*Symbols: (.+)",
-                "GATEWAY",   m -> "Started — symbols: " + m.group(1)),
+        p("Gateway initialised\\. Queue: (.+)",
+                "GATEWAY",   m -> "Initialised — queue: " + m.group(1)),
+        p("^Symbols: (.+)",
+                "GATEWAY",   m -> "Symbols: " + m.group(1)),
+        p("Gateway started\\. Poll interval: (.+)",
+                "GATEWAY",   m -> "Started — poll " + m.group(1)),
+        p("Loaded (\\d+) NIFTY option records across (\\d+) expiries",
+                "GATEWAY",   m -> "Option master: " + m.group(1) + " records across " + m.group(2) + " expiries"),
         p("Gateway stopped",
                 "GATEWAY",   m -> "Stopped"),
         p("ATM updated: strike=(\\S+) CE=(\\S+) PE=(\\S+)",
