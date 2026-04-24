@@ -1,5 +1,8 @@
 package com.novaquant.consumer;
 
+import static com.novaquant.NqConst.IST;
+import static com.novaquant.NqConst.NIFTY1;
+
 import com.novaquant.gateway.AccelPixConfig;
 import com.novaquant.model.TickData;
 import org.slf4j.Logger;
@@ -11,7 +14,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.*;
 import java.time.LocalTime;
-import java.time.ZoneId;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,8 +50,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(ProfitRecenterConsumer.class);
-
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
 
     // ── Gate 1 threshold ─────────────────────────────────────────────────────
     private static final double RECENTER_THRESHOLD = 500.0;  // NIFTY points
@@ -120,7 +120,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             return;
         }
 
-        if (!"NIFTY-1".equals(tick.symbol)) return;
+        if (!NIFTY1.equals(tick.symbol)) return;
 
         // ── NIFTY-1 branch: update velocity, refresh cache, evaluate Gate 1 ──
         if (tick.ltp != lastNiftyLtp) {

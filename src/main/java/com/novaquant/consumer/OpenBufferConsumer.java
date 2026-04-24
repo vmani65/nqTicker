@@ -1,5 +1,8 @@
 package com.novaquant.consumer;
 
+import static com.novaquant.NqConst.IST;
+import static com.novaquant.NqConst.NIFTY1;
+
 import com.novaquant.gateway.AccelPixConfig;
 import com.novaquant.model.TickData;
 import com.sun.net.httpserver.HttpExchange;
@@ -17,7 +20,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
-import java.time.ZoneId;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -43,8 +45,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class OpenBufferConsumer extends AbstractTickConsumer {
 
     private static final Logger  log  = LoggerFactory.getLogger(OpenBufferConsumer.class);
-    private static final ZoneId  IST  = ZoneId.of("Asia/Kolkata");
-
     // ── Buffer config ──────────────────────────────────────────────────────────
     private static final double    BUFFER_PCT  = 0.0006;               // 0.06% above open_915
     private static final double    NIFTY_TICK  = 0.05;                 // round to nearest tick
@@ -75,7 +75,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
 
     @Override
     protected void onTick(TickData tick) {
-        if (!"NIFTY-1".equals(tick.symbol)) return;
+        if (!NIFTY1.equals(tick.symbol)) return;
         if (!bufferArmed || fired.get()) return;
 
         double    ltp = tick.ltp;

@@ -1,5 +1,7 @@
 package com.novaquant.monitor;
 
+import static com.novaquant.NqConst.IST;
+
 import com.novaquant.gateway.AccelPixConfig;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -33,7 +35,6 @@ public class LogAggregatorService implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(LogAggregatorService.class);
 
-    private static final ZoneId            IST    = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
     private static final DateTimeFormatter HM_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 

@@ -1,5 +1,7 @@
 package com.novaquant.consumer;
 
+import static com.novaquant.NqConst.IST;
+
 import com.novaquant.gateway.AccelPixConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +30,6 @@ public class RolloverTriggerConsumer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(RolloverTriggerConsumer.class);
 
-    private static final ZoneId    IST       = ZoneId.of("Asia/Kolkata");
     private static final LocalTime FIRE_TIME = LocalTime.of(14, 47);
 
     private final ScheduledExecutorService scheduler =

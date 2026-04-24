@@ -1,5 +1,8 @@
 package com.novaquant.monitor;
 
+import static com.novaquant.NqConst.IST;
+import static com.novaquant.NqConst.NIFTY1;
+
 import com.novaquant.gateway.AccelPixConfig;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -25,7 +28,6 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class MonitorServer implements AutoCloseable {
 
-    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
@@ -77,7 +79,7 @@ public class MonitorServer implements AutoCloseable {
     /** Called by SqliteTickWriter on every tick received from Chronicle. */
     public void onTick(long tsMs, String sym, double ltp, long vol, long oi) {
         TickRow row = new TickRow(tsMs, ltp, vol, oi);
-        if ("NIFTY-1".equals(sym)) {
+        if (NIFTY1.equals(sym)) {
             lastTickMs = tsMs; lastLtp = ltp;
             synchronized (niftyLock) { pushRow(niftyBuf, row); }
         } else if (sym.endsWith("CE")) {

@@ -12,7 +12,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
+import static com.novaquant.NqConst.IST;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
@@ -32,7 +32,6 @@ public class AtmSymbolResolver {
     private static final Logger log = LoggerFactory.getLogger(AtmSymbolResolver.class);
 
     private static final int    STRIKE_INTERVAL = 50;
-    private static final ZoneId IST             = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter EXP_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 

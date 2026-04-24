@@ -1,5 +1,7 @@
 package com.novaquant.gateway;
 
+import static com.novaquant.NqConst.NIFTY1;
+
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.novaquant.model.QuoteResponse;
@@ -215,7 +217,7 @@ public class AccelPixGatewayService implements AutoCloseable {
                         q.symbol, q.ltp, q.bid, q.ask, q.volume, q.oi);
 
                 // On each NIFTY-1 tick, check whether the ATM strike has moved
-                if ("NIFTY-1".equals(q.symbol)) {
+                if (NIFTY1.equals(q.symbol)) {
                     maybeUpdateAtm(q.ltp);
                 }
             }
