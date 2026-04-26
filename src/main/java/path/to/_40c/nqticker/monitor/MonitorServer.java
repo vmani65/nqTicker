@@ -1,9 +1,9 @@
-package path.to._40c.nqticker.monitor;
+package path.to._40c.nqTicker.monitor;
 
-import static path.to._40c.nqticker.NqCoreConstants.IST;
-import static path.to._40c.nqticker.NqCoreConstants.NIFTY1;
+import static path.to._40c.nqTicker.NqCoreConstants.IST;
+import static path.to._40c.nqTicker.NqCoreConstants.NIFTY1;
 
-import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqTicker.gateway.AccelPixConfig;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 

@@ -1,8 +1,8 @@
-package path.to._40c.nqticker.consumer;
+package path.to._40c.nqTicker.consumer;
 
-import path.to._40c.nqticker.gateway.AccelPixConfig;
-import path.to._40c.nqticker.model.TickData;
-import path.to._40c.nqticker.monitor.MonitorServer;
+import path.to._40c.nqTicker.gateway.AccelPixConfig;
+import path.to._40c.nqTicker.model.TickData;
+import path.to._40c.nqTicker.monitor.MonitorServer;
 
 import java.sql.*;
 import java.util.ArrayList;

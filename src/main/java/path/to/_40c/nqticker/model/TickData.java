@@ -1,4 +1,4 @@
-package path.to._40c.nqticker.model;
+package path.to._40c.nqTicker.model;
 
 /**
  * Flat tick struct — primitive fields only, zero boxing, zero GC on hot path.

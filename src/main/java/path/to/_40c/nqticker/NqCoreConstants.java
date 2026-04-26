@@ -1,4 +1,4 @@
-package path.to._40c.nqticker;
+package path.to._40c.nqTicker;
 
 import java.time.ZoneId;
 

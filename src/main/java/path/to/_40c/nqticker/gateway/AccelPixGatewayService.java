@@ -1,11 +1,11 @@
-package path.to._40c.nqticker.gateway;
+package path.to._40c.nqTicker.gateway;
 
-import static path.to._40c.nqticker.NqCoreConstants.NIFTY1;
+import static path.to._40c.nqTicker.NqCoreConstants.NIFTY1;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import path.to._40c.nqticker.model.QuoteResponse;
-import path.to._40c.nqticker.model.TickData;
+import path.to._40c.nqTicker.model.QuoteResponse;
+import path.to._40c.nqTicker.model.TickData;
 import net.openhft.chronicle.queue.ChronicleQueue;
 import net.openhft.chronicle.queue.ExcerptAppender;
 import net.openhft.chronicle.queue.RollCycles;

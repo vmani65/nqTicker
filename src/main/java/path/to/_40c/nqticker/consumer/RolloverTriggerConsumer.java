@@ -1,8 +1,8 @@
-package path.to._40c.nqticker.consumer;
+package path.to._40c.nqTicker.consumer;
 
-import static path.to._40c.nqticker.NqCoreConstants.IST;
+import static path.to._40c.nqTicker.NqCoreConstants.IST;
 
-import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqTicker.gateway.AccelPixConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

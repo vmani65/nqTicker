@@ -1,9 +1,9 @@
-package path.to._40c.nqticker.gateway;
+package path.to._40c.nqTicker.gateway;
 
-import path.to._40c.nqticker.consumer.ProfitRecenterConsumer;
-import path.to._40c.nqticker.consumer.RolloverTriggerConsumer;
-import path.to._40c.nqticker.consumer.SqliteTickWriter;
-import path.to._40c.nqticker.monitor.LogAggregatorService;
+import path.to._40c.nqTicker.consumer.ProfitRecenterConsumer;
+import path.to._40c.nqTicker.consumer.RolloverTriggerConsumer;
+import path.to._40c.nqTicker.consumer.SqliteTickWriter;
+import path.to._40c.nqTicker.monitor.LogAggregatorService;
 
 import java.io.File;
 import java.io.IOException;

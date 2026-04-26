@@ -1,4 +1,4 @@
-package path.to._40c.nqticker.gateway;
+package path.to._40c.nqTicker.gateway;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

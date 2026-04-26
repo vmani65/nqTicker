@@ -1,4 +1,4 @@
-package path.to._40c.nqticker.gateway;
+package path.to._40c.nqTicker.gateway;
 
 import java.io.File;
 import java.io.FileInputStream;
