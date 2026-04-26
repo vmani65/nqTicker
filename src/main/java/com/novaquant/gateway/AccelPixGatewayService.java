@@ -240,8 +240,8 @@ public class AccelPixGatewayService implements AutoCloseable {
         // Remove ONLY the previous ATM pair by identity.
         // Do NOT use removeIf(endsWith CE/PE) — position symbols also end in CE/PE
         // and must stay in the poll list.
-        if (currentAtmCe != null) liveSymbols.remove(currentAtmCe);
-        if (currentAtmPe != null) liveSymbols.remove(currentAtmPe);
+        if (currentAtmCe != null && !positionSymbols.contains(currentAtmCe)) liveSymbols.remove(currentAtmCe);
+        if (currentAtmPe != null && !positionSymbols.contains(currentAtmPe)) liveSymbols.remove(currentAtmPe);
         liveSymbols.add(pair[0]);  // CE
         liveSymbols.add(pair[1]);  // PE
 
@@ -277,7 +277,7 @@ public class AccelPixGatewayService implements AutoCloseable {
             return;  // keep existing set on error
         }
 
-        if (fresh.equals(positionSymbols)) return;  // no change
+        if (fresh.equals(positionSymbols)) return;
 
         // Remove stale position symbols from the poll list
         positionSymbols.stream()
