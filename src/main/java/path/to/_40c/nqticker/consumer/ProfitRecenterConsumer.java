@@ -1,10 +1,10 @@
-package com.novaquant.consumer;
+package path.to._40c.nqticker.consumer;
 
-import static com.novaquant.NqConst.IST;
-import static com.novaquant.NqConst.NIFTY1;
+import static path.to._40c.nqticker.NqCoreConstants.IST;
+import static path.to._40c.nqticker.NqCoreConstants.NIFTY1;
 
-import com.novaquant.gateway.AccelPixConfig;
-import com.novaquant.model.TickData;
+import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqticker.model.TickData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -415,7 +415,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     }
 
     private boolean callRealizeProfits(double niftyLtp) {
-        String url = AccelPixConfig.NOVAQUANT_URL + "/api/realize-profits?currentPrice=" + niftyLtp;
+        String url = AccelPixConfig.NQCORE_URL + "/api/realize-profits?currentPrice=" + niftyLtp;
         try {
             HttpResponse<String> response = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),

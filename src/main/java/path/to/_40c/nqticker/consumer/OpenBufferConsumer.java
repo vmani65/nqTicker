@@ -1,10 +1,10 @@
-package com.novaquant.consumer;
+package path.to._40c.nqticker.consumer;
 
-import static com.novaquant.NqConst.IST;
-import static com.novaquant.NqConst.NIFTY1;
+import static path.to._40c.nqticker.NqCoreConstants.IST;
+import static path.to._40c.nqticker.NqCoreConstants.NIFTY1;
 
-import com.novaquant.gateway.AccelPixConfig;
-import com.novaquant.model.TickData;
+import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqticker.model.TickData;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
@@ -129,7 +129,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
     // ── Outbound HTTP: /api/execute-close ─────────────────────────────────────
 
     private void fireExecuteClose(double niftyLtp) {
-        String url = AccelPixConfig.NOVAQUANT_URL + "/api/execute-close?currentPrice=" + niftyLtp;
+        String url = AccelPixConfig.NQCORE_URL + "/api/execute-close?currentPrice=" + niftyLtp;
         try {
             HttpResponse<String> resp = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),

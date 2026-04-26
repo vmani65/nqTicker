@@ -1,4 +1,4 @@
-package com.novaquant.model;
+package path.to._40c.nqticker.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;

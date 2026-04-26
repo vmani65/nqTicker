@@ -1,4 +1,4 @@
-package com.novaquant.gateway;
+package path.to._40c.nqticker.gateway;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,7 +12,7 @@ import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import static com.novaquant.NqConst.IST;
+import static path.to._40c.nqticker.NqCoreConstants.IST;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 

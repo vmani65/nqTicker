@@ -1,9 +1,9 @@
-package com.novaquant.gateway;
+package path.to._40c.nqticker.gateway;
 
-import com.novaquant.consumer.ProfitRecenterConsumer;
-import com.novaquant.consumer.RolloverTriggerConsumer;
-import com.novaquant.consumer.SqliteTickWriter;
-import com.novaquant.monitor.LogAggregatorService;
+import path.to._40c.nqticker.consumer.ProfitRecenterConsumer;
+import path.to._40c.nqticker.consumer.RolloverTriggerConsumer;
+import path.to._40c.nqticker.consumer.SqliteTickWriter;
+import path.to._40c.nqticker.monitor.LogAggregatorService;
 
 import java.io.File;
 import java.io.IOException;
@@ -29,8 +29,8 @@ import java.util.List;
  */
 public class Launcher {
 
-    private static final String LAUNCHED_FLAG = "novaquant.launched";
-    private static final String MODE_PROP     = "novaquant.mode";
+    private static final String LAUNCHED_FLAG = "nqticker.launched";
+    private static final String MODE_PROP     = "nqticker.mode";
 
     public static void main(String[] args) throws Exception {
         if (System.getProperty(LAUNCHED_FLAG) != null) {
@@ -78,7 +78,7 @@ public class Launcher {
         cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
         cmd.add("-Duser.timezone=Asia/Kolkata");
         cmd.add("-D" + LAUNCHED_FLAG + "=true");
-        cmd.add("-Dnovaquant.mode=" + mode);
+        cmd.add("-D" + MODE_PROP + "=" + mode);
         cmd.add("-jar");
         cmd.add(jarPath);
         cmd.addAll(Arrays.asList(args));

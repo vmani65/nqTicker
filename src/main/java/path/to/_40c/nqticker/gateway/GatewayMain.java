@@ -1,4 +1,4 @@
-package com.novaquant.gateway;
+package path.to._40c.nqticker.gateway;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

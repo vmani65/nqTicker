@@ -15,16 +15,16 @@ sqlite.db.path=C:/novaquant/data/sqlite/nifty_ticks.db
 # Monitoring dashboard port — http://localhost:<port>
 monitor.port=9191
 
-# Open buffer consumer port — novaquant calls /arm-buffer here at 9:15 AM long exits
+# Open buffer consumer port — nqCore calls /arm-buffer here at 9:15 AM long exits
 open.buffer.port=9192
 
-# novaquant service URL — rollover trigger is fired here
-novaquant.url=http://localhost:8080
+# nqCore service URL — rollover trigger, recenter, and execute-close are fired here
+nqcore.url=http://localhost:8080
 
-# signals.db — novaquant's SQLite database (contains rollover_day)
+# signals.db — nqCore's SQLite database (contains rollover_day)
 signals.db.path=C:/novaquant/data/sqlite/signals.db
 
 # ── Log aggregator — mobile dashboard ────────────────────────────────────────
 log.aggregator.port=9195
-log.aggregator.nq.path=C:/novaquant/nq-ticker/logs/gateway.log
-log.aggregator.nv.path=C:/novaquant/novaquant-v3/logs/novaquant-app.log
+log.aggregator.nq.path=C:/novaquant/nqTicker/logs/gateway.log
+log.aggregator.nv.path=C:/novaquant/nqCore/logs/nqcore-app.log

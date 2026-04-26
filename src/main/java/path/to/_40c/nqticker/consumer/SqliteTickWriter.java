@@ -1,8 +1,8 @@
-package com.novaquant.consumer;
+package path.to._40c.nqticker.consumer;
 
-import com.novaquant.gateway.AccelPixConfig;
-import com.novaquant.model.TickData;
-import com.novaquant.monitor.MonitorServer;
+import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqticker.model.TickData;
+import path.to._40c.nqticker.monitor.MonitorServer;
 
 import java.sql.*;
 import java.util.ArrayList;

@@ -1,7 +1,7 @@
-package com.novaquant.consumer;
+package path.to._40c.nqticker.consumer;
 
-import com.novaquant.gateway.AccelPixConfig;
-import com.novaquant.model.TickData;
+import path.to._40c.nqticker.gateway.AccelPixConfig;
+import path.to._40c.nqticker.model.TickData;
 import net.openhft.chronicle.queue.ChronicleQueue;
 import net.openhft.chronicle.queue.ExcerptTailer;
 import net.openhft.chronicle.wire.DocumentContext;

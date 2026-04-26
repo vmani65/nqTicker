@@ -1,8 +1,8 @@
-package com.novaquant.consumer;
+package path.to._40c.nqticker.consumer;
 
-import static com.novaquant.NqConst.IST;
+import static path.to._40c.nqticker.NqCoreConstants.IST;
 
-import com.novaquant.gateway.AccelPixConfig;
+import path.to._40c.nqticker.gateway.AccelPixConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -113,7 +113,7 @@ public class RolloverTriggerConsumer implements AutoCloseable {
     }
 
     private void fireRollover(double ltp) {
-        String url = AccelPixConfig.NOVAQUANT_URL + "/api/rollover-trigger?currentPrice=" + ltp;
+        String url = AccelPixConfig.NQCORE_URL + "/api/rollover-trigger?currentPrice=" + ltp;
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
