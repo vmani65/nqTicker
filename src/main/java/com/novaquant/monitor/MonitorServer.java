@@ -29,7 +29,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public class MonitorServer implements AutoCloseable {
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
-    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
     // Written by SqliteTickWriter on every tick
     private volatile long   lastTickMs = 0;

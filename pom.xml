@@ -6,7 +6,7 @@
 
     <groupId>com.novaquant</groupId>
     <artifactId>nq-ticker</artifactId>
-    <version>1.0.0</version>
+    <version>2026.04</version>
     <packaging>jar</packaging>
 
     <properties>
