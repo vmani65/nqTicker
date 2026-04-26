@@ -21,15 +21,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Tails both nQ-ticker and novaquant log files, extracts meaningful business
+ * Tails both nqTicker and nqCore log files, extracts meaningful business
  * events, and serves a mobile-optimised live dashboard at http://localhost:9195
  *
  * Run as a standalone process (separate JVM). Reads the last 24h of events on
  * startup then polls both files every 250ms for new lines.
  *
  * Paths configured in application.properties:
- *   log.aggregator.nq.path  — nQ-ticker gateway.log
- *   log.aggregator.nv.path  — novaquant novaquant-app.log
+ *   log.aggregator.nq.path  — nqTicker nqTicker-app.log
+ *   log.aggregator.nv.path  — nqCore   nqCore-app.log
  */
 public class LogAggregatorService implements AutoCloseable {
 
@@ -388,7 +388,7 @@ public class LogAggregatorService implements AutoCloseable {
         p("Recenter aborted",
                 "RECENTER",  m -> "Aborted — trade was closed before firing"),
         p("Recenter HTTP call failed",
-                "RECENTER",  m -> "HTTP call to novaquant failed"),
+                "RECENTER",  m -> "HTTP call to nqCore failed"),
         p("realize-profits response: HTTP (\\d+) — (.+)",
                 "RECENTER",  m -> "realize-profits → HTTP " + m.group(1) + "  " + m.group(2).trim()),
         p("\\[LIQUIDITY\\] (\\S+) spread widening.*spreadPct=([\\d.]+)%",
@@ -415,7 +415,7 @@ public class LogAggregatorService implements AutoCloseable {
                 "ROLLOVER",  m -> "Trigger fired @ " + m.group(1))
     );
 
-    // ── novaquant patterns ────────────────────────────────────────────────────
+    // ── nqCore patterns ──────────────────────────────────────────────────────
 
     private static final List<LogPattern> NV_PATTERNS = List.of(
         p("ACCEPTED \\| action=(\\S+) \\| strategyName=\\S+ \\| signalType=(\\S+) \\| time=\\S+ \\| currentPrice=([\\d.]+) \\| prev=NONE",

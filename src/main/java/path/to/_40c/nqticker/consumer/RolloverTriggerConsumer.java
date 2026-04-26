@@ -121,7 +121,7 @@ public class RolloverTriggerConsumer implements AutoCloseable {
                     .build();
             HttpResponse<String> response =
                     httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            log.info("Rollover trigger fired — HTTP {} | {}", response.statusCode(), response.body());
+            log.info("Rollover trigger fired | ltp={} HTTP {} | {}", ltp, response.statusCode(), response.body());
         } catch (Exception e) {
             log.error("Failed to fire rollover trigger to {}: {}", url, e.getMessage());
         }

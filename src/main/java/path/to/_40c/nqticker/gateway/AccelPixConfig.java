@@ -81,7 +81,7 @@ public final class AccelPixConfig {
             Integer.parseInt(PROPS.getProperty("log.aggregator.port", "9195"));
 
     public static final String NQ_LOG_PATH =
-            PROPS.getProperty("log.aggregator.nq.path", "C:/novaquant/nqTicker/logs/gateway.log");
+            PROPS.getProperty("log.aggregator.nq.path", "C:/novaquant/nqTicker/logs/nqTicker-app.log");
 
     public static final String NV_LOG_PATH =
             PROPS.getProperty("log.aggregator.nv.path", "C:/novaquant/nqCore/logs/nqCore-app.log");
