@@ -1,5 +1,6 @@
 package path.to._40c.nqTicker.gateway;
 
+import path.to._40c.nqTicker.consumer.OpenBufferConsumer;
 import path.to._40c.nqTicker.consumer.ProfitRecenterConsumer;
 import path.to._40c.nqTicker.consumer.RolloverTriggerConsumer;
 import path.to._40c.nqTicker.consumer.SqliteTickWriter;
@@ -36,11 +37,12 @@ public class Launcher {
         if (System.getProperty(LAUNCHED_FLAG) != null) {
             // Inside a correctly configured child JVM — route to the right main
             switch (System.getProperty(MODE_PROP, "gateway")) {
-                case "sqlite"       -> SqliteTickWriter.main(args);
-                case "rollover"     -> RolloverTriggerConsumer.main(args);
-                case "recenter"     -> ProfitRecenterConsumer.main(args);
+                case "sqlite"        -> SqliteTickWriter.main(args);
+                case "rollover"      -> RolloverTriggerConsumer.main(args);
+                case "recenter"      -> ProfitRecenterConsumer.main(args);
                 case "log-aggregator" -> LogAggregatorService.main(args);
-                default             -> GatewayMain.main(args);
+                case "open-buffer"   -> OpenBufferConsumer.main(args);
+                default              -> GatewayMain.main(args);
             }
             return;
         }

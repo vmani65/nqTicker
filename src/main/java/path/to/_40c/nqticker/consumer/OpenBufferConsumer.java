@@ -62,6 +62,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
         httpServer = HttpServer.create(
                 new InetSocketAddress(AccelPixConfig.OPEN_BUFFER_PORT), 0);
         httpServer.createContext("/arm-buffer", this::handleArmBuffer);
+        httpServer.createContext("/disarm-buffer", this::handleDisarmBuffer);
         httpServer.setExecutor(Executors.newSingleThreadExecutor(
                 r -> new Thread(r, "open-buffer-http")));
         httpServer.start();
@@ -124,6 +125,14 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
         log.info("Open buffer ARMED: open915={} target={} (+{}%)",
                 openPrice, bufferTarget, BUFFER_PCT * 100);
         respond(ex, 200, "armed");
+    }
+
+    private void handleDisarmBuffer(HttpExchange ex) throws IOException {
+        bufferArmed = false;
+        fired.set(false);
+        bufferTarget = 0;
+        log.info("Open buffer DISARMED via /disarm-buffer");
+        respond(ex, 200, "disarmed");
     }
 
     // ── Outbound HTTP: /api/execute-close ─────────────────────────────────────

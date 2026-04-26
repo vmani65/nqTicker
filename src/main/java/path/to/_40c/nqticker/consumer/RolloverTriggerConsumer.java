@@ -89,6 +89,13 @@ public class RolloverTriggerConsumer implements AutoCloseable {
             if (rs.next()) {
                 String val = rs.getString("rollover_day");
                 if (val != null && !val.isBlank()) {
+                    // Hibernate stores LocalDate as epoch-ms integer in SQLite
+                    try {
+                        long epochMs = Long.parseLong(val.trim());
+                        return Instant.ofEpochMilli(epochMs).atZone(IST).toLocalDate();
+                    } catch (NumberFormatException ignored) {
+                        // fall through: stored as ISO string (e.g. "2026-04-26")
+                    }
                     return LocalDate.parse(val.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
                 }
             }
