@@ -203,9 +203,11 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             t.spreadWideMs = 0;
         }
 
-        log.info("[SPREAD] {} ltp={} bid={} ask={} spread={} spreadPct={}%",
-                symbol, tick.ltp, tick.bid, tick.ask,
-                String.format("%.2f", spread), String.format("%.2f", spreadPct));
+        if (log.isDebugEnabled()) {
+            log.debug("[SPREAD] {} ltp={} bid={} ask={} spread={} spreadPct={}%",
+                    symbol, tick.ltp, tick.bid, tick.ask,
+                    String.format("%.2f", spread), String.format("%.2f", spreadPct));
+        }
     }
 
     /**

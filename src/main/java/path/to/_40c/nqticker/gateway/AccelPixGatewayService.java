@@ -1,5 +1,6 @@
 package path.to._40c.nqTicker.gateway;
 
+import static path.to._40c.nqTicker.NqCoreConstants.IST;
 import static path.to._40c.nqTicker.NqCoreConstants.NIFTY1;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -25,6 +26,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -93,6 +95,15 @@ public class AccelPixGatewayService implements AutoCloseable {
     // ── Lifecycle ─────────────────────────────────────────────────────────────
     private volatile boolean running = false;
     private Thread pollerThread;
+
+    // ── Log rate-limiting (poll loop runs every 250ms — one bad state would
+    //    otherwise burst thousands of identical WARN lines per minute) ─────────
+    private static final LocalTime MARKET_OPEN       = LocalTime.of(9, 15);
+    private static final LocalTime MARKET_CLOSE      = LocalTime.of(15, 30);
+    private static final long      WARN_THROTTLE_MS  = 60_000L;
+    private long pollErrorCount        = 0;  long pollErrorLastLogMs   = 0L;
+    private long httpErrorCount        = 0;  long httpErrorLastLogMs   = 0L;
+    private long emptyQuoteCount       = 0;  long emptyQuoteLastLogMs  = 0L;
 
     public AccelPixGatewayService() {
         this.httpClient = new OkHttpClient.Builder()
@@ -176,7 +187,14 @@ public class AccelPixGatewayService implements AutoCloseable {
 
                 pollAndPublish();
             } catch (Exception e) {
-                log.warn("Poll error (will retry): {}", e.getMessage());
+                pollErrorCount++;
+                long now = System.currentTimeMillis();
+                if (now - pollErrorLastLogMs >= WARN_THROTTLE_MS) {
+                    log.warn("Poll error (will retry) — {} occurrence(s) in last {}s: {}",
+                            pollErrorCount, WARN_THROTTLE_MS / 1000, e.getMessage());
+                    pollErrorCount     = 0;
+                    pollErrorLastLogMs = now;
+                }
             }
 
             long elapsed = (System.nanoTime() - pollStart) / 1_000_000;
@@ -196,7 +214,14 @@ public class AccelPixGatewayService implements AutoCloseable {
 
         try (Response response = httpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
-                log.warn("AccelPix returned HTTP {}", response.code());
+                httpErrorCount++;
+                long now = System.currentTimeMillis();
+                if (now - httpErrorLastLogMs >= WARN_THROTTLE_MS) {
+                    log.warn("AccelPix HTTP {} — {} occurrence(s) in last {}s",
+                            response.code(), httpErrorCount, WARN_THROTTLE_MS / 1000);
+                    httpErrorCount     = 0;
+                    httpErrorLastLogMs = now;
+                }
                 return;
             }
 
@@ -205,7 +230,18 @@ public class AccelPixGatewayService implements AutoCloseable {
 
             QuoteResponse[] quotes = mapper.readValue(body.byteStream(), QuoteResponse[].class);
             if (quotes.length == 0) {
-                log.warn("AccelPix returned empty quote array — market closed or invalid symbol?");
+                // Empty quotes are expected outside market hours — don't log at all.
+                LocalTime nowIst = LocalTime.now(IST);
+                if (nowIst.isBefore(MARKET_OPEN) || nowIst.isAfter(MARKET_CLOSE)) return;
+
+                emptyQuoteCount++;
+                long now = System.currentTimeMillis();
+                if (now - emptyQuoteLastLogMs >= WARN_THROTTLE_MS) {
+                    log.warn("AccelPix empty quote array during market hours — {} occurrence(s) in last {}s",
+                            emptyQuoteCount, WARN_THROTTLE_MS / 1000);
+                    emptyQuoteCount     = 0;
+                    emptyQuoteLastLogMs = now;
+                }
                 return;
             }
 
