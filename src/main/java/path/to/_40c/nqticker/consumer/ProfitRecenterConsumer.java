@@ -52,7 +52,8 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     private static final Logger log = LoggerFactory.getLogger(ProfitRecenterConsumer.class);
 
     // ── Gate 1 threshold ─────────────────────────────────────────────────────
-    private static final double RECENTER_THRESHOLD = 500.0;  // NIFTY points
+    private static final double RECENTER_THRESHOLD       = 500.0;  // NIFTY points — Gate 1 opens
+    private static final double RECENTER_THRESHOLD_CLOSE = 450.0;  // hysteresis — Gate 1 closes only below this
 
     // ── Market hours ──────────────────────────────────────────────────────────
     private static final LocalTime MARKET_OPEN          = LocalTime.of(9, 15);
@@ -65,6 +66,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     private static final long   LTP_STALE_THRESHOLD_MS      = 3_000L;   // LTP unchanged → stale
     private static final long   LTP_STALE_ESCALATE_MS       = 10_000L;  // stale → no-book escalation
     private static final double SPREAD_WIDE_PCT              = 2.0;      // % above → wide
+    private static final double SPREAD_WIDE_PCT_CLOSE        = 1.5;      // hysteresis — wide resets only below this
     private static final long   SPREAD_WIDE_CONFIRM_MS       = 30_000L;  // wide for this long → fire
     private static final double SPREAD_EXPLODING_DELTA_PCT   = 1.0;      // % increase across 5 ticks
 
@@ -146,13 +148,17 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                 : baseline - tick.ltp;
 
         boolean wasOpen = gate1Open;
-        gate1Open = profit > RECENTER_THRESHOLD;
+        if (!wasOpen && profit > RECENTER_THRESHOLD) {
+            gate1Open = true;
+        } else if (wasOpen && profit < RECENTER_THRESHOLD_CLOSE) {
+            gate1Open = false;
+        }
 
         if (gate1Open && !wasOpen) {
             log.info("Gate 1 OPEN — profit={}pts > {}pts threshold. Liquidity watch armed.",
                     String.format("%.1f", profit), RECENTER_THRESHOLD);
         } else if (!gate1Open && wasOpen) {
-            log.info("Gate 1 CLOSED — profit={}pts dropped below threshold.", String.format("%.1f", profit));
+            log.info("Gate 1 CLOSED — profit={}pts dropped below {}pts.", String.format("%.1f", profit), RECENTER_THRESHOLD_CLOSE);
         }
     }
 
@@ -188,14 +194,14 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         t.spreadIdx++;
         if (t.spreadCount < 5) t.spreadCount++;
 
-        // SPREAD_WIDE timer: start on first crossing, reset if normalised
+        // SPREAD_WIDE timer: start at >= 2%, reset only below 1.5% (hysteresis prevents chatter)
         if (spreadPct >= SPREAD_WIDE_PCT) {
             if (t.spreadWideMs == 0) {
                 t.spreadWideMs = nowMs;
                 log.info("[LIQUIDITY] {} spread widening — spreadPct={}% timer started", symbol,
                         String.format("%.2f", spreadPct));
             }
-        } else {
+        } else if (spreadPct < SPREAD_WIDE_PCT_CLOSE) {
             if (t.spreadWideMs != 0) {
                 log.info("[LIQUIDITY] {} spread normalised — spreadPct={}% timer reset", symbol,
                         String.format("%.2f", spreadPct));
@@ -203,9 +209,6 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             t.spreadWideMs = 0;
         }
 
-        log.info("[SPREAD] {} ltp={} bid={} ask={} spread={} spreadPct={}%",
-                symbol, tick.ltp, tick.bid, tick.ask,
-                String.format("%.2f", spread), String.format("%.2f", spreadPct));
     }
 
     /**
@@ -268,25 +271,30 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         if (nowIst.isBefore(OPEN_SETTLE_UNTIL)) return;
         if (!nowIst.isBefore(ROLLOVER_BLOCK_FROM) && !nowIst.isAfter(ROLLOVER_BLOCK_UNTIL)) return;
 
+        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice;
+        double profit   = "LONG".equals(cachedDirection)
+                ? lastNiftyLtp - baseline
+                : baseline - lastNiftyLtp;
+        String tradeCtx = String.format("direction=%s entry=%.1f niftyLtp=%.1f profit=%.1fpts",
+                cachedDirection, baseline, lastNiftyLtp, profit);
+
         for (Map.Entry<String, LiquidityTracker> entry : liquidityTrackers.entrySet()) {
             LiquidityState state = classifyLiquidity(entry.getValue(), nowMs);
 
             switch (state) {
                 case SPREAD_EXPLODING:
-                    log.warn("[LIQUIDITY] {} SPREAD_EXPLODING — firing recenter pre-emptively", entry.getKey());
+                    log.info("Recenter triggered | reason: {} SPREAD_EXPLODING | {}", entry.getKey(), tradeCtx);
                     fireRecenter(nowMs);
                     return;
 
                 case LTP_STALE_NO_BOOK:
-                    log.warn("[LIQUIDITY] {} LTP_STALE_NO_BOOK — true illiquidity, firing recenter immediately",
-                            entry.getKey());
+                    log.info("Recenter triggered | reason: {} LTP_STALE_NO_BOOK | {}", entry.getKey(), tradeCtx);
                     fireRecenter(nowMs);
                     return;
 
                 case SPREAD_WIDE:
-                    log.warn("[LIQUIDITY] {} SPREAD_WIDE confirmed ({}s) — firing recenter",
-                            entry.getKey(),
-                            (nowMs - entry.getValue().spreadWideMs) / 1000);
+                    log.info("Recenter triggered | reason: {} SPREAD_WIDE confirmed ({}s) | {}",
+                            entry.getKey(), (nowMs - entry.getValue().spreadWideMs) / 1000, tradeCtx);
                     fireRecenter(nowMs);
                     return;
 
@@ -377,12 +385,18 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                     }
                     log.debug("Trade cache refreshed: direction={} entryPrice={}", dir, entry);
                 } else {
+                    boolean hadTrade = cachedDirection != null;
+                    Set<String> evicted = liquidityTrackers.keySet();
                     cachedDirection  = null;
                     cachedEntryPrice = null;
                     lastRecenterLtp  = null;
                     gate1Open        = false;
                     liquidityTrackers = Collections.emptyMap();
-                    log.debug("Trade cache refreshed: no live trade");
+                    if (hadTrade) {
+                        log.info("Trade closed — evicting position symbols: {}", evicted);
+                    } else {
+                        log.debug("Trade cache refreshed: no live trade");
+                    }
                     return;
                 }
             }
@@ -401,12 +415,18 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             // spread history or timers mid-session just because we re-queried.
             Map<String, LiquidityTracker> current = liquidityTrackers;
             if (!current.keySet().equals(fresh)) {
+                boolean isFirst = current.isEmpty();
                 Map<String, LiquidityTracker> updated = new HashMap<>();
                 for (String sym : fresh) {
                     updated.put(sym, current.getOrDefault(sym, new LiquidityTracker()));
                 }
                 liquidityTrackers = Collections.unmodifiableMap(updated);
-                log.info("Position symbols updated: {}", fresh);
+                if (isFirst) {
+                    log.info("Live trade | direction={} entry={} | symbols armed: {}",
+                            cachedDirection, cachedEntryPrice, fresh);
+                } else {
+                    log.info("Position symbols updated: {} (replaced: {})", fresh, current.keySet());
+                }
             }
 
         } catch (Exception e) {

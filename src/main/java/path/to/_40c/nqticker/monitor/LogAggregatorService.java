@@ -229,12 +229,12 @@ public class LogAggregatorService implements AutoCloseable {
         String cat = e.category;
 
         if ("RECENTER".equals(cat)) {
-            if (msg.startsWith("Gate 1 open"))                               activeGate1    = msg;
-            else if (msg.startsWith("Gate 1 closed") ||
-                     msg.startsWith("Fired —") || msg.startsWith("Aborted")) activeGate1    = null;
+            if (msg.startsWith("Gate 1 open"))                                             activeGate1    = msg;
+            else if (msg.startsWith("Gate 1 closed") || msg.startsWith("Trade closed") ||
+                     msg.startsWith("Fired —")        || msg.startsWith("Aborted"))        activeGate1    = null;
 
-            if (msg.startsWith("Start —"))                                   activeRecenter = msg;
-            else if (msg.startsWith("Done —") || msg.startsWith("ABORTED")) activeRecenter = null;
+            if (msg.startsWith("Start —"))                                                 activeRecenter = msg;
+            else if (msg.startsWith("Done —") || msg.startsWith("ABORTED"))               activeRecenter = null;
         }
         if ("BUFFER".equals(cat)) {
             if (msg.startsWith("Armed") || msg.contains("→ nQ buffer"))      activeBuffer   = msg;
@@ -373,8 +373,12 @@ public class LogAggregatorService implements AutoCloseable {
                 "GATEWAY",   m -> "Stopped"),
         p("ATM updated: strike=(\\S+) CE=(\\S+) PE=(\\S+)",
                 "GATEWAY",   m -> "ATM → " + m.group(1) + "  |  " + m.group(2) + " / " + m.group(3)),
-        p("Position symbols updated: (.+)",
-                "GATEWAY",   m -> "Tracking: " + m.group(1)),
+        p("Live trade \\| direction=(\\S+) entry=([\\d.]+) \\| symbols armed: (.+)",
+                "RECENTER",  m -> "Live trade — " + m.group(1) + " @ " + m.group(2) + " | armed: " + m.group(3)),
+        p("Position symbols updated: (.+) \\(replaced:",
+                "RECENTER",  m -> "Symbols updated: " + m.group(1)),
+        p("Trade closed — evicting position symbols: (.+)",
+                "RECENTER",  m -> "Trade closed — evicted: " + m.group(1)),
         p("Gate 1 OPEN.*profit=([\\d.]+)pts",
                 "RECENTER",  m -> "Gate 1 open — " + m.group(1) + "pts profit"),
         p("Gate 1 CLOSED.*profit=([\\d.]+)pts dropped",
@@ -395,12 +399,12 @@ public class LogAggregatorService implements AutoCloseable {
                 "LIQUIDITY", m -> m.group(1) + "  widening " + m.group(2) + "%  — timer started"),
         p("\\[LIQUIDITY\\] (\\S+) spread normalised",
                 "LIQUIDITY", m -> m.group(1) + "  spread normalised"),
-        p("\\[LIQUIDITY\\] (\\S+) SPREAD_EXPLODING",
-                "LIQUIDITY", m -> m.group(1) + "  spread EXPLODING — recenter triggered"),
-        p("\\[LIQUIDITY\\] (\\S+) SPREAD_WIDE confirmed \\((\\d+)s\\)",
-                "LIQUIDITY", m -> m.group(1) + "  wide for " + m.group(2) + "s — recenter triggered"),
-        p("\\[LIQUIDITY\\] (\\S+) LTP_STALE_NO_BOOK",
-                "LIQUIDITY", m -> m.group(1) + "  no book — recenter triggered"),
+        p("Recenter triggered \\| reason: (\\S+) SPREAD_EXPLODING \\| direction=(\\S+).*profit=([\\d.]+)pts",
+                "LIQUIDITY", m -> m.group(1) + "  SPREAD_EXPLODING — triggered | " + m.group(2) + " profit " + m.group(3) + "pts"),
+        p("Recenter triggered \\| reason: (\\S+) SPREAD_WIDE confirmed \\((\\d+)s\\) \\| direction=(\\S+).*profit=([\\d.]+)pts",
+                "LIQUIDITY", m -> m.group(1) + "  wide " + m.group(2) + "s — triggered | " + m.group(3) + " profit " + m.group(4) + "pts"),
+        p("Recenter triggered \\| reason: (\\S+) LTP_STALE_NO_BOOK \\| direction=(\\S+).*profit=([\\d.]+)pts",
+                "LIQUIDITY", m -> m.group(1) + "  no book — triggered | " + m.group(2) + " profit " + m.group(3) + "pts"),
         p("Open buffer ARMED: open915=([\\d.]+).*target=([\\d.]+)",
                 "BUFFER",    m -> "Armed — open " + m.group(1) + "  target " + m.group(2)),
         p("Open buffer: target HIT.*niftyLtp=([\\d.]+)",
