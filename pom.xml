@@ -6,7 +6,7 @@
 
     <groupId>path.to._40c</groupId>
     <artifactId>nqTicker</artifactId>
-    <version>2026.04</version>
+    <version>2026.05</version>
     <packaging>jar</packaging>
 
     <properties>

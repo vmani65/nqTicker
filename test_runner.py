@@ -407,6 +407,47 @@ check('5.5', sym_after[0] == sym_before[1],
       'Post-rollover close: this_week_symbol promoted to rollover_symbol',
       'before=' + str(sym_before) + ' after=' + str(sym_after))
 
+# 5.6 entrySignalPrice and exitSignalPrice accumulate across a rollover
+#
+# Design: a trade can span 5-10 days and roll over multiple times (weekly
+# options expire in 7 days). Both prices must accumulate so that:
+#   pointsByTrade = net NIFTY movement from original entry to final exit
+#
+# shortEntry at 22500 → rollover at 22500 → shortExit at 22300
+#   entrySignalPrice = 22500 (open) + 22500 (rollover) = 45000
+#   exitSignalPrice  =      0       + 22500 (rollover) + 22300 (close) = 44800
+#   pointsByTrade (SHORT = entry − exit)  = 45000 − 44800 = 200  → WIN
+#
+purge_and_reset()
+db_exec('UPDATE SYMBOL SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
+api('/api/refreshSymbolCache')
+signal('shortEntry', 'PE', 22500, 'G5_PRICE', '10:00:00')
+wait(5)
+api('/api/rollover-trigger?currentPrice=22500')
+wait(10)
+signal('shortExit', 'PE', 22300, 'G5_PRICE', '14:00:00')
+wait(8)
+t56 = trade_by_strategy('G5_PRICE')
+entry56   = t56.get('entrySignalPrice') if t56 else None
+exit56    = t56.get('exitSignalPrice')  if t56 else None
+pts56     = t56.get('pointsByTrade')    if t56 else None
+outcome56 = t56.get('tradeOutcome')     if t56 else None
+check('5.6a', t56 is not None and t56.get('tradeStatus') == 'CLOSED',
+      'Rollover price accumulation: trade CLOSED after rollover + final exit',
+      'status=' + str(t56.get('tradeStatus') if t56 else None))
+check('5.6b', entry56 == 45000.0,
+      'Rollover price accumulation: entrySignalPrice = 22500+22500 = 45000',
+      'entrySignalPrice=' + str(entry56))
+check('5.6c', exit56 == 44800.0,
+      'Rollover price accumulation: exitSignalPrice = 22500+22300 = 44800',
+      'exitSignalPrice=' + str(exit56))
+check('5.6d', pts56 == 200.0,
+      'Rollover price accumulation: pointsByTrade = 200 (SHORT, NIFTY down 200)',
+      'pointsByTrade=' + str(pts56))
+check('5.6e', outcome56 == 'WIN',
+      'Rollover price accumulation: tradeOutcome = WIN',
+      'tradeOutcome=' + str(outcome56))
+
 # ═══════════════════════════════════════════════════════════════════════════
 print()
 print('=' * 55)
