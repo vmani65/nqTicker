@@ -12,3 +12,10 @@ logs/
 *.iml
 .vscode/
 .claude/
+
+# Local analysis artifacts (raw tick data, dumps, ad-hoc scripts — tracked on analysis branch only)
+analyze_*.py
+day_ticks_*.csv
+dump_*.log
+ticks_opening*.csv
+src/main/java/path/to/_40c/nqticker/analysis/
