@@ -21,6 +21,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -46,9 +47,10 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
 
     private static final Logger  log  = LoggerFactory.getLogger(OpenBufferConsumer.class);
     // ── Buffer config ──────────────────────────────────────────────────────────
-    private static final double    BUFFER_PCT  = 0.0006;               // 0.06% above open_915
-    private static final double    NIFTY_TICK  = 0.05;                 // round to nearest tick
-    private static final LocalTime DEADLINE    = LocalTime.of(9, 28, 59); // fire at 09:28:59 IST
+    private static final double    BUFFER_PCT   = 0.0006;               // 0.06% above open_915
+    private static final double    NIFTY_TICK   = 0.05;                 // round to nearest tick
+    private static final LocalTime DEADLINE     = LocalTime.of(9, 28, 59); // fire at 09:28:59 IST
+    private static final LocalTime SHUTDOWN_TIME = LocalTime.of(9, 40, 0);  // self-terminate after buffer window
 
     // ── In-memory buffer state (set by /arm-buffer, cleared after firing) ─────
     private volatile double     bufferTarget = 0;
@@ -67,6 +69,29 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
                 r -> new Thread(r, "open-buffer-http")));
         httpServer.start();
         log.info("Open buffer HTTP server started on port {}", AccelPixConfig.OPEN_BUFFER_PORT);
+        scheduleAutoShutdown();
+    }
+
+    private void scheduleAutoShutdown() {
+        java.time.ZonedDateTime now        = java.time.ZonedDateTime.now(IST);
+        java.time.ZonedDateTime shutdownAt = now.toLocalDate().atTime(SHUTDOWN_TIME).atZone(IST);
+        long delayMs = java.time.Duration.between(now, shutdownAt).toMillis();
+
+        if (delayMs <= 0) {
+            log.info("Open buffer: started after 09:30 — buffer window already closed, exiting");
+            System.exit(0);
+        }
+
+        Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "open-buffer-shutdown");
+            t.setDaemon(true);
+            return t;
+        }).schedule(() -> {
+            log.info("Open buffer: 09:30 reached — buffer window closed, stopping");
+            System.exit(0);
+        }, delayMs, TimeUnit.MILLISECONDS);
+
+        log.info("Open buffer: auto-shutdown scheduled at 09:30 IST ({} ms from now)", delayMs);
     }
 
     // ── AbstractTickConsumer contract ─────────────────────────────────────────

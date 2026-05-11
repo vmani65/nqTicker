@@ -5,7 +5,7 @@ BASE        = 'http://localhost:8080'
 TICKER_9191 = 'http://localhost:9191'
 TICKER_9192 = 'http://localhost:9192'
 TICKER_9195 = 'http://localhost:9195'
-DB  = 'C:/novaquant/data/sqlite/signals.db'
+DB  = 'C:/novaquant/data/sqlite/signals_test.db'
 IST = timezone(timedelta(hours=5, minutes=30))
 
 def get(url):

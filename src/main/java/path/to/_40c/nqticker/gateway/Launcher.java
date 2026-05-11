@@ -55,6 +55,7 @@ public class Launcher {
         Process rollover     = launch(javaExe, jarPath, "rollover",      args);
         Process recenter     = launch(javaExe, jarPath, "recenter",      args);
         Process logAggregator = launch(javaExe, jarPath, "log-aggregator", args);
+        Process openBuffer   = launch(javaExe, jarPath, "open-buffer",   args);
 
         // Block until gateway exits; then bring down all consumers
         int exitCode = gateway.waitFor();
@@ -62,10 +63,12 @@ public class Launcher {
         rollover.destroyForcibly();
         recenter.destroyForcibly();
         logAggregator.destroyForcibly();
+        openBuffer.destroyForcibly();
         sqlite.waitFor();
         rollover.waitFor();
         recenter.waitFor();
         logAggregator.waitFor();
+        openBuffer.waitFor();
 
         System.exit(exitCode);
     }

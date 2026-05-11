@@ -2,7 +2,7 @@ import urllib.request, urllib.error, json, time, sqlite3, datetime
 from datetime import date
 
 BASE = 'http://localhost:8080'
-DB   = 'C:/novaquant/data/sqlite/signals.db'
+DB   = 'C:/novaquant/data/sqlite/signals_test.db'
 
 def get(url):
     try:
