@@ -1,6 +1,10 @@
 # Build output
 target/
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Secrets — copy application.properties.template -> application.properties and fill in your key
 src/main/resources/application.properties
 

@@ -28,26 +28,26 @@ def seed():
     conn = sqlite3.connect(TEST_DB)
     cur  = conn.cursor()
 
-    # SYMBOL — one row, id=1
+    # weekly_symbol — one row, id=1
     cur.execute('''
-        INSERT OR IGNORE INTO SYMBOL
+        INSERT OR IGNORE INTO weekly_symbol
             (id, this_week_symbol, rollover_symbol, rollover_complete, rollover_day)
         VALUES (1, '26519', '26519', 0, NULL)
     ''')
 
-    # TRADE_CAPITAL — one row, id=1; mirrors production starting values
+    # trade_capital — one row, id=1; mirrors production starting values
     cur.execute('''
-        INSERT OR IGNORE INTO TRADE_CAPITAL
-            (id, ceiling_to_hit, current_capital, nrml_cost_per_lot,
-             possible_lots, risk_per_lot, current_risk_per_lot, defined_risk_per_lot)
-        VALUES (1, 1465000.0, 1065000.0, 210000, 2, 0, 2, 400000)
+        INSERT OR IGNORE INTO trade_capital
+            (id, ceiling_to_hit, current_capital,
+             possible_lots, current_risk_per_lot, defined_risk_per_lot)
+        VALUES (1, 1465000.0, 1065000.0, 2, 2, 400000)
     ''')
 
     conn.commit()
     conn.close()
     print('Seed complete.')
-    print('  SYMBOL      id=1  this_week=26519  rollover=26519  complete=0  day=NULL')
-    print('  TRADE_CAPITAL id=1  capital=1065000.0  lots=2')
+    print('  weekly_symbol  id=1  this_week=26519  rollover=26519  complete=0  day=NULL')
+    print('  trade_capital  id=1  capital=1065000.0  lots=2')
 
 def main():
     print(f'Waiting for nqCore at {BASE} ...')

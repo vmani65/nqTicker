@@ -89,7 +89,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     // ── Post-recenter in-memory baseline ─────────────────────────────────────
     /** LTP at the moment the last recenter fired. Baseline for the next profit check
-     *  until the DB refresh picks up the new ENTRY_SIGNAL_PRICE from novaquant. */
+     *  until the DB refresh picks up the new entry_spot from novaquant. */
     private volatile Double lastRecenterLtp = null;
 
     // ── Timing ────────────────────────────────────────────────────────────────
@@ -348,7 +348,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                 "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT COUNT(*) FROM TRADE WHERE TRADE_STATUS='LIVE'")) {
+                     "SELECT COUNT(*) FROM position WHERE status='LIVE'")) {
             return rs.next() && rs.getInt(1) > 0;
         } catch (Exception e) {
             // Fail safe — if we can't confirm the trade is live, don't fire
@@ -371,15 +371,15 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             // ── 1. Live trade: direction + entry price ────────────────────────
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
-                         "SELECT SIGNAL_TYPE, ENTRY_SIGNAL_PRICE FROM TRADE " +
-                         "WHERE TRADE_STATUS='LIVE' LIMIT 1")) {
+                         "SELECT direction, entry_spot FROM position " +
+                         "WHERE status='LIVE' LIMIT 1")) {
 
                 if (rs.next()) {
-                    String dir   = rs.getString("SIGNAL_TYPE");
-                    double entry = rs.getDouble("ENTRY_SIGNAL_PRICE");
+                    String dir   = rs.getString("direction");
+                    double entry = rs.getDouble("entry_spot");
                     cachedDirection  = dir;
                     cachedEntryPrice = entry;
-                    // Sync in-memory baseline once novaquant updates ENTRY_SIGNAL_PRICE
+                    // Sync in-memory baseline once novaquant updates entry_spot
                     if (lastRecenterLtp != null) {
                         lastRecenterLtp = entry;
                     }
@@ -405,9 +405,9 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             Set<String> fresh = new HashSet<>();
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
-                         "SELECT w.MARGIN_CALC_SYMBOL FROM WEEKLY_ORDER_BOOK w " +
-                         "JOIN TRADE t ON w.trade_id = t.id " +
-                         "WHERE t.TRADE_STATUS='LIVE' AND w.TRADE_STATUS='LIVE'")) {
+                         "SELECT w.instrument FROM weekly_leg w " +
+                         "JOIN position t ON w.position_id = t.id " +
+                         "WHERE t.status='LIVE' AND w.status='LIVE'")) {
                 while (rs.next()) fresh.add(rs.getString(1));
             }
 

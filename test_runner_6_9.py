@@ -52,20 +52,19 @@ def trades():
         return []
 
 def live_trades():
-    return [t for t in trades() if t.get('tradeStatus') == 'LIVE']
+    return [t for t in trades() if t.get('status') == 'LIVE']
 
 def trade_by_strategy(strat):
-    return next((t for t in trades() if t.get('statergyName') == strat), None)
+    return next((t for t in trades() if t.get('strategyName') == strat), None)
 
 def purge_and_reset():
     conn = sqlite3.connect(DB)
-    conn.execute("UPDATE WEEKLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE MONTHLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE TRADE SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute('DELETE FROM WEEKLY_ORDER_BOOK')
-    conn.execute('DELETE FROM MONTHLY_ORDER_BOOK')
-    conn.execute('DELETE FROM TRADE')
-    conn.execute('UPDATE TRADE_CAPITAL SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
+    conn.execute("UPDATE weekly_leg SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute("UPDATE position  SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute('DELETE FROM leg_fill')
+    conn.execute('DELETE FROM weekly_leg')
+    conn.execute('DELETE FROM position')
+    conn.execute('UPDATE trade_capital SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
     conn.commit()
     conn.close()
     post(BASE + '/api/clearCache')
@@ -217,10 +216,10 @@ else:
     get(TICKER_9192 + '/arm-buffer?openPrice=22450')   # arm → next tick fires execute-close
     wait(5)   # wait for tick → execute-close → nqCore close to complete
     t_after = trade_by_strategy('G8_BUF')
-    is_closed = t_after is not None and t_after['tradeStatus'] == 'CLOSED'
+    is_closed = t_after is not None and t_after['status'] == 'CLOSED'
     check('8.5b', is_closed,
           'After deadline, execute-close fires and closes the trade',
-          'status=' + str(t_after['tradeStatus'] if t_after else None))
+          'status=' + str(t_after['status'] if t_after else None))
 
 # ═══════════════════════════════════════════════════════════════════════════
 print()
@@ -228,7 +227,7 @@ print('=== GROUP 9: RolloverTriggerConsumer date format ===')
 print()
 
 # 9.1 DB stores rollover_day as epoch-ms integer (Hibernate format)
-row = db_query('SELECT rollover_day FROM SYMBOL WHERE id=1')
+row = db_query('SELECT rollover_day FROM weekly_symbol WHERE id=1')
 rd_val = row[0] if row else None
 is_epoch_ms = isinstance(rd_val, int) and rd_val > 1_000_000_000_000
 check('9.1', is_epoch_ms,
@@ -261,7 +260,7 @@ check('9.3', rd3 == today_str,
       'expected=' + today_str + ' got=' + rd3)
 
 # 9.4 Fixed RolloverTriggerConsumer: both epoch-ms and ISO-string are parseable
-row2 = db_query('SELECT rollover_day FROM SYMBOL WHERE id=1')
+row2 = db_query('SELECT rollover_day FROM weekly_symbol WHERE id=1')
 val2 = row2[0] if row2 else None
 # Epoch-ms path (Hibernate format)
 epoch_ok = False
@@ -277,8 +276,8 @@ check('9.4', epoch_ok,
       'val=' + str(val2) + ' parsed=' + str(parsed2 if epoch_ok else '?'))
 
 # 9.5 Fixed RolloverTriggerConsumer: ISO-string fallback also works
-db_exec("UPDATE SYMBOL SET rollover_day=? WHERE id=1", (str(date.today()),))
-row3 = db_query('SELECT rollover_day FROM SYMBOL WHERE id=1')
+db_exec("UPDATE weekly_symbol SET rollover_day=? WHERE id=1", (str(date.today()),))
+row3 = db_query('SELECT rollover_day FROM weekly_symbol WHERE id=1')
 val3 = row3[0] if row3 else None
 iso_ok = False
 try:

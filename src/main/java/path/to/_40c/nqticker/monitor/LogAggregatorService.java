@@ -284,13 +284,15 @@ public class LogAggregatorService implements AutoCloseable {
                 "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
              Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT this_week_symbol, rollover_symbol, rollover_day FROM SYMBOL WHERE id=1")) {
+                     "SELECT this_week_symbol, rollover_symbol, rollover_day FROM weekly_symbol WHERE id=1")) {
             if (rs.next()) {
                 tw = safe(rs.getString(1));
                 rv = safe(rs.getString(2));
                 rd = formatRolloverDay(rs.getString(3));
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            log.warn("handleSymbols: query failed — {}", e.getMessage());
+        }
         send(ex, "application/json",
                 "{\"thisWeek\":\"" + tw + "\",\"rollover\":\"" + rv + "\",\"rolloverDay\":\"" + rd + "\"}");
     }

@@ -52,20 +52,19 @@ def trades():
         return []
 
 def live_trades():
-    return [t for t in trades() if t.get('tradeStatus') == 'LIVE']
+    return [t for t in trades() if t.get('status') == 'LIVE']
 
 def trade_by_strategy(strat):
-    return next((t for t in trades() if t.get('statergyName') == strat), None)
+    return next((t for t in trades() if t.get('strategyName') == strat), None)
 
 def purge_and_reset():
     conn = sqlite3.connect(DB)
-    conn.execute("UPDATE WEEKLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE MONTHLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE TRADE SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute('DELETE FROM WEEKLY_ORDER_BOOK')
-    conn.execute('DELETE FROM MONTHLY_ORDER_BOOK')
-    conn.execute('DELETE FROM TRADE')
-    conn.execute('UPDATE TRADE_CAPITAL SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
+    conn.execute("UPDATE weekly_leg SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute("UPDATE position  SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute('DELETE FROM leg_fill')
+    conn.execute('DELETE FROM weekly_leg')
+    conn.execute('DELETE FROM position')
+    conn.execute('UPDATE trade_capital SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
     conn.commit()
     conn.close()
     post(BASE + '/api/clearCache')
@@ -110,10 +109,10 @@ _, _ = api('/api/realize-profits?currentPrice=21300')
 wait(7)
 
 tt10 = trades()
-live10      = next((t for t in tt10 if t.get('tradeStatus') == 'LIVE'), None)
-all_w10     = [w for t in tt10 for w in t.get('weekly', [])]
-closed10    = [w for w in all_w10 if w.get('tradeStatus') == 'CLOSED']
-live_legs10 = [w for w in all_w10 if w.get('tradeStatus') == 'LIVE']
+live10      = next((t for t in tt10 if t.get('status') == 'LIVE'), None)
+all_w10     = [w for t in tt10 for w in t.get('legs', [])]
+closed10    = [w for w in all_w10 if w.get('status') == 'CLOSED']
+live_legs10 = [w for w in all_w10 if w.get('status') == 'LIVE']
 realized10  = live10.get('realizedPoints', 0) if live10 else 0
 
 check('10.1a', live10 is not None,
@@ -134,7 +133,7 @@ _, _ = api('/api/realize-profits?currentPrice=20800')
 wait(7)
 
 tt10b  = trades()
-live10b = next((t for t in tt10b if t.get('tradeStatus') == 'LIVE'), None)
+live10b = next((t for t in tt10b if t.get('status') == 'LIVE'), None)
 rp10_after = live10b.get('realizedPoints', 0) if live10b else 0
 check('10.2', rp10_after > rp10_before,
       'SHORT 2nd recenter: realizedPoints accumulates additively',
@@ -145,9 +144,9 @@ signal('shortExit', 'PE', 20600, 'G10_SHORT', '14:00:00')
 wait(6)
 
 t10_final = trade_by_strategy('G10_SHORT')
-check('10.3', t10_final is not None and t10_final.get('tradeStatus') == 'CLOSED',
+check('10.3', t10_final is not None and t10_final.get('status') == 'CLOSED',
       'SHORT final exit after 2 recenters: trade CLOSED',
-      'pts=' + str(t10_final.get('pointsByTrade') if t10_final else None)
+      'pts=' + str(t10_final.get('pointsPnl') if t10_final else None)
       + ' realized=' + str(t10_final.get('realizedPoints') if t10_final else None))
 
 # ── 10.B: Gate 1 guard — no auto-fire when profit < 500 ──────────────────
@@ -165,7 +164,7 @@ signal('longEntry', 'CE', 30000, 'G10_G1GUARD', '10:00:00')
 wait(5)
 
 t10_g1 = trade_by_strategy('G10_G1GUARD')
-check('10.4a', t10_g1 is not None and t10_g1.get('tradeStatus') == 'LIVE',
+check('10.4a', t10_g1 is not None and t10_g1.get('status') == 'LIVE',
       'Gate 1 guard: LIVE trade created with entry price above current NIFTY',
       'entry=' + str(t10_g1.get('entryPrice') if t10_g1 else None))
 
@@ -174,11 +173,11 @@ wait(36)
 
 t10_g1b = trade_by_strategy('G10_G1GUARD')
 rp_guard = t10_g1b.get('realizedPoints', 0) if t10_g1b else None
-is_still_live = t10_g1b is not None and t10_g1b.get('tradeStatus') == 'LIVE'
+is_still_live = t10_g1b is not None and t10_g1b.get('status') == 'LIVE'
 check('10.4b', is_still_live and not rp_guard,
       'Gate 1 guard: no auto-recenter fired — realizedPoints=0 after 36 s',
       'realizedPoints=' + str(rp_guard)
-      + ' status=' + str(t10_g1b.get('tradeStatus') if t10_g1b else None))
+      + ' status=' + str(t10_g1b.get('status') if t10_g1b else None))
 
 # Close the guard trade (mid-day exit, no buffer)
 signal('longExit', 'CE', 30000, 'G10_G1GUARD', '14:00:00')
@@ -208,7 +207,7 @@ check('10.5b', st10_r2 != 0,
       'status=' + str(st10_r2))
 check('10.5c', t10_rapid is not None,
       'Rapid calls: trade exists in consistent state after concurrent calls',
-      'status=' + str(t10_rapid.get('tradeStatus') if t10_rapid else None))
+      'status=' + str(t10_rapid.get('status') if t10_rapid else None))
 
 signal('longExit', 'CE', 23000, 'G10_RAPID', '14:00:00')
 wait(4)
@@ -271,9 +270,9 @@ else:
           'status=' + str(st11_arm))
     wait(5)   # next NIFTY-1 tick triggers targetHit → execute-close → nqCore close
     t11_1 = trade_by_strategy('G11_TGTBUF')
-    check('11.1c', t11_1 is not None and t11_1.get('tradeStatus') == 'CLOSED',
+    check('11.1c', t11_1 is not None and t11_1.get('status') == 'CLOSED',
           'E2E target-hit: execute-close fired and trade is CLOSED',
-          'status=' + str(t11_1.get('tradeStatus') if t11_1 else None))
+          'status=' + str(t11_1.get('status') if t11_1 else None))
 
 # ── 11.2: Full LONG lifecycle — entry → recenter × 2 → final close ────────
 #
@@ -290,13 +289,13 @@ wait(5)
 _, _ = api('/api/realize-profits?currentPrice=22600')
 wait(7)
 tt11_2a = trades()
-live11_2a = next((t for t in tt11_2a if t.get('tradeStatus') == 'LIVE'), None)
+live11_2a = next((t for t in tt11_2a if t.get('status') == 'LIVE'), None)
 rp11_1 = live11_2a.get('realizedPoints', 0) if live11_2a else 0
 
 _, _ = api('/api/realize-profits?currentPrice=23300')
 wait(7)
 tt11_2b = trades()
-live11_2b = next((t for t in tt11_2b if t.get('tradeStatus') == 'LIVE'), None)
+live11_2b = next((t for t in tt11_2b if t.get('status') == 'LIVE'), None)
 rp11_2 = live11_2b.get('realizedPoints', 0) if live11_2b else 0
 
 check('11.2a', rp11_2 > rp11_1 > 0,
@@ -306,9 +305,9 @@ check('11.2a', rp11_2 > rp11_1 > 0,
 signal('longExit', 'CE', 23800, 'G11_FULL', '14:00:00')
 wait(6)
 t11_full = trade_by_strategy('G11_FULL')
-pts11   = t11_full.get('pointsByTrade', None) if t11_full else None
+pts11   = t11_full.get('pointsPnl', None) if t11_full else None
 rp11_f  = t11_full.get('realizedPoints', None) if t11_full else None
-check('11.2b', t11_full is not None and t11_full.get('tradeStatus') == 'CLOSED',
+check('11.2b', t11_full is not None and t11_full.get('status') == 'CLOSED',
       'E2E full LONG: trade CLOSED after 2 recenters + longExit',
       'pointsByTrade=' + str(pts11))
 check('11.2c', rp11_f is not None and rp11_f > 0,
@@ -355,8 +354,8 @@ wait(5)
 
 ta11 = trade_by_strategy('G11_ISO_A')
 tb11 = trade_by_strategy('G11_ISO_B')
-check('11.4a', ta11 is not None and ta11.get('tradeStatus') == 'LIVE'
-            and tb11 is not None and tb11.get('tradeStatus') == 'LIVE',
+check('11.4a', ta11 is not None and ta11.get('status') == 'LIVE'
+            and tb11 is not None and tb11.get('status') == 'LIVE',
       'E2E multi-strategy: both G11_ISO_A and G11_ISO_B are LIVE',
       'A=' + str(ta11['id'] if ta11 else None)
       + ' B=' + str(tb11['id'] if tb11 else None))
@@ -365,7 +364,7 @@ _, _ = api('/api/realize-profits?currentPrice=23200')
 wait(7)
 
 tt11_4 = trades()
-live11_4 = [t for t in tt11_4 if t.get('tradeStatus') == 'LIVE']
+live11_4 = [t for t in tt11_4 if t.get('status') == 'LIVE']
 check('11.4b', len(live11_4) >= 1,
       'E2E multi-strategy: at least one trade LIVE after recenter (no silent drop)',
       'live_count=' + str(len(live11_4)))
@@ -376,10 +375,10 @@ wait(3)
 signal('shortExit', 'PE', 22000, 'G11_ISO_B', '14:05:00')
 wait(5)
 
-# ── 11.5: TRADE_CAPITAL is positive after all trades close ───────────────
-cap11 = db_query('SELECT current_capital, possible_lots FROM TRADE_CAPITAL WHERE id=1')
+# ── 11.5: trade_capital is positive after all trades close ───────────────
+cap11 = db_query('SELECT current_capital, possible_lots FROM trade_capital WHERE id=1')
 check('11.5', cap11 is not None and cap11[0] is not None and cap11[0] > 0,
-      'Capital accounting: TRADE_CAPITAL has positive balance after all closes',
+      'Capital accounting: trade_capital has positive balance after all closes',
       'capital=' + str(cap11[0] if cap11 else None)
       + ' lots=' + str(cap11[1] if cap11 else None))
 

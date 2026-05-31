@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Fires a rollover trigger to the novaquant service on rollover day.
  *
- * Reads rollover_day from the SYMBOL table in signals.db once per day at 14:47 IST.
+ * Reads rollover_day from the weekly_symbol table in signals.db once per day at 14:47 IST.
  * If today == rollover_day, fetches the latest NIFTY-1 LTP from nifty_ticks.db
  * and calls GET /api/rollover-trigger?currentPrice=<ltp>.
  *
@@ -84,7 +84,7 @@ public class RolloverTriggerConsumer implements AutoCloseable {
         try (Connection conn = DriverManager.getConnection(
                 "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
              Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT rollover_day FROM SYMBOL WHERE id=1")) {
+             ResultSet rs = st.executeQuery("SELECT rollover_day FROM weekly_symbol WHERE id=1")) {
 
             if (rs.next()) {
                 String val = rs.getString("rollover_day");

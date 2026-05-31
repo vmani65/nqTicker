@@ -290,7 +290,7 @@ public class AccelPixGatewayService implements AutoCloseable {
     }
 
     /**
-     * Queries signals.db for MARGIN_CALC_SYMBOL of all live legs of the live trade.
+     * Queries signals.db for instrument of all live legs of the live position.
      * Adds new position symbols to the AccelPix poll list; removes stale ones.
      * Called every 30 s from pollLoop so bid/ask data flows to Chronicle for spread monitoring.
      *
@@ -298,9 +298,9 @@ public class AccelPixGatewayService implements AutoCloseable {
      * so position symbols (which also end in CE/PE) are never accidentally evicted by ATM shifts.
      */
     private void refreshPositionSymbols() {
-        String sql = "SELECT w.MARGIN_CALC_SYMBOL FROM WEEKLY_ORDER_BOOK w " +
-                     "JOIN TRADE t ON w.trade_id = t.id " +
-                     "WHERE t.TRADE_STATUS='LIVE' AND w.TRADE_STATUS='LIVE'";
+        String sql = "SELECT w.instrument FROM weekly_leg w " +
+                     "JOIN position t ON w.position_id = t.id " +
+                     "WHERE t.status='LIVE' AND w.status='LIVE'";
 
         Set<String> fresh = new LinkedHashSet<>();
         try (Connection conn = DriverManager.getConnection(

@@ -38,14 +38,14 @@ def trades():
         return []
 
 def live_trades():
-    return [t for t in trades() if t['tradeStatus'] == 'LIVE']
+    return [t for t in trades() if t['status'] == 'LIVE']
 
 def live_trade():
     lt = live_trades()
     return lt[0] if lt else None
 
 def trade_by_strategy(strat):
-    return next((t for t in trades() if t.get('statergyName') == strat), None)
+    return next((t for t in trades() if t.get('strategyName') == strat), None)
 
 def wait(s=3):
     time.sleep(s)
@@ -65,15 +65,14 @@ def db_exec(sql, params=None):
     conn.close()
 
 def purge_and_reset():
-    """Force-close all live trades in DB and reset capital to clean state."""
+    """Force-close all live positions in DB and reset capital to clean state."""
     conn = sqlite3.connect(DB)
-    conn.execute("UPDATE WEEKLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE MONTHLY_ORDER_BOOK SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute("UPDATE TRADE SET TRADE_STATUS='CLOSED' WHERE TRADE_STATUS='LIVE'")
-    conn.execute('DELETE FROM WEEKLY_ORDER_BOOK')
-    conn.execute('DELETE FROM MONTHLY_ORDER_BOOK')
-    conn.execute('DELETE FROM TRADE')
-    conn.execute('UPDATE TRADE_CAPITAL SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
+    conn.execute("UPDATE weekly_leg SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute("UPDATE position  SET status='CLOSED' WHERE status='LIVE'")
+    conn.execute('DELETE FROM leg_fill')
+    conn.execute('DELETE FROM weekly_leg')
+    conn.execute('DELETE FROM position')
+    conn.execute('UPDATE trade_capital SET current_capital=1065000.0, possible_lots=2 WHERE id=1')
     conn.commit()
     conn.close()
     post(BASE + '/api/clearCache')
@@ -98,7 +97,7 @@ purge_and_reset()
 signal('longEntry', 'CE', 22450, 'G1_LONG')
 wait(4)
 lt = live_trade()
-check('1.1', lt is not None and lt['signalType'] == 'LONG',
+check('1.1', lt is not None and lt['direction'] == 'LONG',
       'LONG entry creates LIVE trade',
       'tradeId=' + str(lt['id'] if lt else None))
 
@@ -106,15 +105,15 @@ check('1.1', lt is not None and lt['signalType'] == 'LONG',
 signal('longExit', 'CE', 22550, 'G1_LONG', '11:00:00')
 wait(5)
 t = trade_by_strategy('G1_LONG')
-check('1.2', t is not None and t['tradeStatus'] == 'CLOSED',
+check('1.2', t is not None and t['status'] == 'CLOSED',
       'LONG exit closes trade',
-      'pts=' + str(t['pointsByTrade'] if t else None))
+      'pts=' + str(t['pointsPnl'] if t else None))
 
 # 1.3 SHORT entry
 signal('shortEntry', 'PE', 22550, 'G1_SHORT')
 wait(4)
 lt = live_trade()
-check('1.3', lt is not None and lt['signalType'] == 'SHORT',
+check('1.3', lt is not None and lt['direction'] == 'SHORT',
       'SHORT entry creates LIVE trade',
       'tradeId=' + str(lt['id'] if lt else None))
 
@@ -122,9 +121,9 @@ check('1.3', lt is not None and lt['signalType'] == 'SHORT',
 signal('shortExit', 'PE', 22450, 'G1_SHORT', '11:10:00')
 wait(5)
 t = trade_by_strategy('G1_SHORT')
-check('1.4', t is not None and t['tradeStatus'] == 'CLOSED',
+check('1.4', t is not None and t['status'] == 'CLOSED',
       'SHORT exit closes trade',
-      'pts=' + str(t['pointsByTrade'] if t else None))
+      'pts=' + str(t['pointsPnl'] if t else None))
 
 # 1.5 FLIP CE: shortEntry then flip CE (SHORT->LONG)
 signal('shortEntry', 'PE', 22500, 'G1_FLIP', '11:15:00')
@@ -132,7 +131,7 @@ wait(4)
 signal('flip', 'CE', 22450, 'G1_FLIP', '11:20:00')
 wait(5)
 lt = live_trade()
-check('1.5', lt is not None and lt['signalType'] == 'LONG',
+check('1.5', lt is not None and lt['direction'] == 'LONG',
       'FLIP CE: SHORT closed, LONG now LIVE',
       'tradeId=' + str(lt['id'] if lt else None))
 
@@ -140,7 +139,7 @@ check('1.5', lt is not None and lt['signalType'] == 'LONG',
 signal('flip', 'PE', 22400, 'G1_FLIP', '11:25:00')
 wait(5)
 lt = live_trade()
-check('1.6', lt is not None and lt['signalType'] == 'SHORT',
+check('1.6', lt is not None and lt['direction'] == 'SHORT',
       'FLIP PE: LONG closed, SHORT now LIVE',
       'tradeId=' + str(lt['id'] if lt else None))
 signal('shortExit', 'PE', 22350, 'G1_FLIP', '11:30:00')
@@ -152,9 +151,9 @@ wait(4)
 signal('longExit', 'CE', 22470, 'G1_915L', '09:15:00')
 wait(5)
 t = trade_by_strategy('G1_915L')
-check('1.7', t is not None and t['tradeStatus'] == 'CLOSED',
+check('1.7', t is not None and t['status'] == 'CLOSED',
       '09:15 LONG exit: arm-buffer DOWN -> fallback immediate close',
-      'status=' + str(t['tradeStatus'] if t else None))
+      'status=' + str(t['status'] if t else None))
 
 # 1.8 SHORT exit at 09:15 (no buffer for shorts)
 signal('shortEntry', 'PE', 22500, 'G1_915S', '09:00:00')
@@ -162,9 +161,9 @@ wait(4)
 signal('shortExit', 'PE', 22400, 'G1_915S', '09:15:00')
 wait(5)
 t = trade_by_strategy('G1_915S')
-check('1.8', t is not None and t['tradeStatus'] == 'CLOSED',
+check('1.8', t is not None and t['status'] == 'CLOSED',
       '09:15 SHORT exit: closed immediately (no buffer for shorts)',
-      'status=' + str(t['tradeStatus'] if t else None))
+      'status=' + str(t['status'] if t else None))
 
 # ═══════════════════════════════════════════════════════════════════════════
 print()
@@ -175,10 +174,10 @@ purge_and_reset()
 # 2.1 Duplicate signal: same strategy + action within 60-day cache
 signal('shortEntry', 'PE', 22500, 'G2_DUP', '10:00:00')
 wait(3)
-count_before = len([t for t in trades() if t.get('statergyName') == 'G2_DUP'])
+count_before = len([t for t in trades() if t.get('strategyName') == 'G2_DUP'])
 signal('shortEntry', 'PE', 22500, 'G2_DUP', '10:01:00')  # duplicate
 wait(2)
-count_after = len([t for t in trades() if t.get('statergyName') == 'G2_DUP'])
+count_after = len([t for t in trades() if t.get('strategyName') == 'G2_DUP'])
 check('2.1', count_after == count_before,
       'Duplicate signal: no second trade created',
       'count before=' + str(count_before) + ' after=' + str(count_after))
@@ -201,8 +200,8 @@ signal('longEntry', 'CE', 22550, 'G2_SEQ_B', '10:05:00')
 wait(4)
 ta = trade_by_strategy('G2_SEQ_A')
 tb = trade_by_strategy('G2_SEQ_B')
-check('2.3', ta is not None and ta['tradeStatus'] == 'LIVE'
-          and tb is not None and tb['tradeStatus'] == 'LIVE',
+check('2.3', ta is not None and ta['status'] == 'LIVE'
+          and tb is not None and tb['status'] == 'LIVE',
       'Multi-strategy: each strategy has its own independent LIVE trade',
       'A=' + str(ta['id'] if ta else None) + ' B=' + str(tb['id'] if tb else None))
 signal('longExit', 'CE', 22600, 'G2_SEQ_A', '10:10:00')
@@ -217,7 +216,7 @@ wait(4)
 signal('flip', 'CE', 22550, 'G2_VALID', '10:05:00')
 wait(5)
 lt = live_trade()
-check('2.4', lt is not None and lt['signalType'] == 'LONG',
+check('2.4', lt is not None and lt['direction'] == 'LONG',
       'shortEntry + flip CE: valid sequence, LONG now LIVE',
       'tradeId=' + str(lt['id'] if lt else None))
 signal('longExit', 'CE', 22600, 'G2_VALID', '10:10:00')
@@ -247,10 +246,10 @@ wait(5)
 api('/api/realize-profits?currentPrice=22600')
 wait(7)
 tt = trades()
-live_list = [t for t in tt if t['tradeStatus'] == 'LIVE']
-all_weekly = [w for t in tt for w in t.get('weekly', [])]
-closed_legs = [w for w in all_weekly if w['tradeStatus'] == 'CLOSED']
-live_legs   = [w for w in all_weekly if w['tradeStatus'] == 'LIVE']
+live_list = [t for t in tt if t['status'] == 'LIVE']
+all_weekly = [w for t in tt for w in t.get('legs', [])]
+closed_legs = [w for w in all_weekly if w['status'] == 'CLOSED']
+live_legs   = [w for w in all_weekly if w['status'] == 'LIVE']
 trade_live  = live_list[0] if live_list else None
 realized    = trade_live.get('realizedPoints', 0) if trade_live else 0
 check('3.1a', trade_live is not None,
@@ -270,7 +269,7 @@ rp_before = realized
 api('/api/realize-profits?currentPrice=23300')
 wait(7)
 tt2 = trades()
-trade2 = next((t for t in tt2 if t['tradeStatus'] == 'LIVE'), None)
+trade2 = next((t for t in tt2 if t['status'] == 'LIVE'), None)
 rp_after = trade2.get('realizedPoints', 0) if trade2 else 0
 check('3.2', rp_after > rp_before,
       '2nd recenter: realizedPoints accumulated additively',
@@ -279,11 +278,11 @@ check('3.2', rp_after > rp_before,
 # 3.3 Final close after 2 recenters
 signal('longExit', 'CE', 23500, 'G3_RCTR', '14:00:00')
 wait(6)
-closed_rctr = next((t for t in trades() if t.get('statergyName') == 'G3_RCTR'
-                    and t['tradeStatus'] == 'CLOSED'), None)
+closed_rctr = next((t for t in trades() if t.get('strategyName') == 'G3_RCTR'
+                    and t['status'] == 'CLOSED'), None)
 check('3.3', closed_rctr is not None,
       'Final close after 2 recenters: trade CLOSED',
-      'pts=' + str(closed_rctr['pointsByTrade'] if closed_rctr else None)
+      'pts=' + str(closed_rctr['pointsPnl'] if closed_rctr else None)
       + ' realized=' + str(closed_rctr.get('realizedPoints') if closed_rctr else None))
 
 # 3.4 Recenter with no LIVE trade — should return gracefully (not crash)
@@ -294,19 +293,19 @@ check('3.4', r == 'HTTP_500' or ('no live' in r.lower() or 'no trade' in r.lower
       'response=' + r[:60])
 
 # 3.5 Recenter uses rolloverSymbol when rolloverComplete=true
-db_exec('UPDATE SYMBOL SET rollover_complete=1 WHERE id=1')
+db_exec('UPDATE weekly_symbol SET rollover_complete=1 WHERE id=1')
 signal('shortEntry', 'PE', 22000, 'G3_ROLL_R', '10:00:00')
 wait(5)
 api('/api/realize-profits?currentPrice=22600')
 wait(7)
 tt3 = trades()
-live3 = next((t for t in tt3 if t['tradeStatus'] == 'LIVE'), None)
-new_live_legs = [w for w in (live3.get('weekly', []) if live3 else []) if w['tradeStatus'] == 'LIVE']
-uses_rollover = any('26505' in (w.get('tradedSymbol') or '') for w in new_live_legs)
+live3 = next((t for t in tt3 if t['status'] == 'LIVE'), None)
+new_live_legs = [w for w in (live3.get('legs', []) if live3 else []) if w['status'] == 'LIVE']
+uses_rollover = any('26505' in (w.get('exchangeSymbol') or '') for w in new_live_legs)
 check('3.5', uses_rollover,
       'Recenter with rolloverComplete=true uses rollover_symbol (26505)',
-      'symbols=' + str([w.get('tradedSymbol') for w in new_live_legs]))
-db_exec('UPDATE SYMBOL SET rollover_complete=0 WHERE id=1')
+      'symbols=' + str([w.get('exchangeSymbol') for w in new_live_legs]))
+db_exec('UPDATE weekly_symbol SET rollover_complete=0 WHERE id=1')
 signal('shortExit', 'PE', 22200, 'G3_ROLL_R', '14:00:00')
 wait(3)
 
@@ -322,9 +321,9 @@ wait(5)
 api('/api/execute-close?currentPrice=22550')
 wait(5)
 t = trade_by_strategy('G4_EXEC')
-check('4.1', t is not None and t['tradeStatus'] == 'CLOSED',
+check('4.1', t is not None and t['status'] == 'CLOSED',
       'execute-close closes LIVE trade',
-      'pts=' + str(t['pointsByTrade'] if t else None))
+      'pts=' + str(t['pointsPnl'] if t else None))
 
 # 4.2 Execute-close with no LIVE trade — graceful (HTTP 500 is acceptable, no crash)
 purge_and_reset()
@@ -345,50 +344,50 @@ tomorrow_epoch = int(datetime.datetime.combine(
 
 # 5.1 Normal rollover (date matches today)
 purge_and_reset()
-db_exec('UPDATE SYMBOL SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
+db_exec('UPDATE weekly_symbol SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
 api('/api/refreshSymbolCache')   # cache must see rollover_day or controller returns early
 signal('shortEntry', 'PE', 22500, 'G5_ROLL', '10:00:00')
 wait(5)
 api('/api/rollover-trigger?currentPrice=22500')
 wait(7)
-rc_5_1 = db_query('SELECT rollover_complete FROM SYMBOL WHERE id=1')[0]
+rc_5_1 = db_query('SELECT rollover_complete FROM weekly_symbol WHERE id=1')[0]
 tt5 = trades()
-live5 = next((t for t in tt5 if t['tradeStatus'] == 'LIVE'), None)
-live_legs5 = [w for w in (live5.get('weekly', []) if live5 else []) if w['tradeStatus'] == 'LIVE']
-uses_rollover5 = any('26505' in (w.get('tradedSymbol') or '') for w in live_legs5)
+live5 = next((t for t in tt5 if t['status'] == 'LIVE'), None)
+live_legs5 = [w for w in (live5.get('legs', []) if live5 else []) if w['status'] == 'LIVE']
+uses_rollover5 = any('26505' in (w.get('exchangeSymbol') or '') for w in live_legs5)
 check('5.1a', rc_5_1 == 1,
       'Rollover: rollover_complete=true in DB',
       'rollover_complete=' + str(rc_5_1))
 check('5.1b', uses_rollover5,
       'Rollover: new LIVE legs use rollover_symbol (26505)',
-      'symbols=' + str([w.get('tradedSymbol') for w in live_legs5]))
+      'symbols=' + str([w.get('exchangeSymbol') for w in live_legs5]))
 
 # 5.2 Rollover skipped (wrong day — tomorrow)
-db_exec('UPDATE SYMBOL SET rollover_day=?, rollover_complete=0 WHERE id=1', (tomorrow_epoch,))
+db_exec('UPDATE weekly_symbol SET rollover_day=?, rollover_complete=0 WHERE id=1', (tomorrow_epoch,))
 api('/api/refreshSymbolCache')
 api('/api/rollover-trigger?currentPrice=22500')
 wait(2)
-rc_5_2 = db_query('SELECT rollover_complete FROM SYMBOL WHERE id=1')[0]
+rc_5_2 = db_query('SELECT rollover_complete FROM weekly_symbol WHERE id=1')[0]
 check('5.2', rc_5_2 == 0,
       'Rollover skipped when rollover_day=tomorrow',
       'rollover_complete=' + str(rc_5_2))
 
 # 5.3 Rollover skipped (already complete)
-db_exec('UPDATE SYMBOL SET rollover_day=?, rollover_complete=1 WHERE id=1', (today_epoch,))
+db_exec('UPDATE weekly_symbol SET rollover_day=?, rollover_complete=1 WHERE id=1', (today_epoch,))
 api('/api/refreshSymbolCache')
 api('/api/rollover-trigger?currentPrice=22500')
 wait(2)
-rc_5_3 = db_query('SELECT rollover_complete FROM SYMBOL WHERE id=1')[0]
+rc_5_3 = db_query('SELECT rollover_complete FROM weekly_symbol WHERE id=1')[0]
 check('5.3', rc_5_3 == 1,
       'Rollover skipped when already complete',
       'rollover_complete=' + str(rc_5_3))
 
 # 5.4 Rollover skipped (no rollover_day)
-db_exec('UPDATE SYMBOL SET rollover_day=NULL, rollover_complete=0 WHERE id=1')
+db_exec('UPDATE weekly_symbol SET rollover_day=NULL, rollover_complete=0 WHERE id=1')
 api('/api/refreshSymbolCache')
 api('/api/rollover-trigger?currentPrice=22500')
 wait(2)
-rc_5_4 = db_query('SELECT rollover_complete FROM SYMBOL WHERE id=1')[0]
+rc_5_4 = db_query('SELECT rollover_complete FROM weekly_symbol WHERE id=1')[0]
 check('5.4', rc_5_4 == 0,
       'Rollover skipped when rollover_day=NULL',
       'rollover_complete=' + str(rc_5_4))
@@ -398,11 +397,11 @@ check('5.4', rc_5_4 == 0,
 #     checkAndPromoteRolloverSymbol: this_week_symbol <- rollover_symbol
 post(BASE + '/symbol/save?thisWeekSymbol=26APR&rolloverSymbol=26505&rolloverDay=' + str(today_dt))
 wait(1)
-sym_before = db_query('SELECT this_week_symbol, rollover_symbol FROM SYMBOL WHERE id=1')
+sym_before = db_query('SELECT this_week_symbol, rollover_symbol FROM weekly_symbol WHERE id=1')
 # live5 is still LIVE from test 5.1 (rollover kept it LIVE); close it
 signal('shortExit', 'PE', 22400, 'G5_ROLL', '14:00:00')
 wait(5)
-sym_after = db_query('SELECT this_week_symbol, rollover_symbol FROM SYMBOL WHERE id=1')
+sym_after = db_query('SELECT this_week_symbol, rollover_symbol FROM weekly_symbol WHERE id=1')
 check('5.5', sym_after[0] == sym_before[1],
       'Post-rollover close: this_week_symbol promoted to rollover_symbol',
       'before=' + str(sym_before) + ' after=' + str(sym_after))
@@ -419,7 +418,7 @@ check('5.5', sym_after[0] == sym_before[1],
 #   pointsByTrade (SHORT = entry − exit)  = 45000 − 44800 = 200  → WIN
 #
 purge_and_reset()
-db_exec('UPDATE SYMBOL SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
+db_exec('UPDATE weekly_symbol SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
 api('/api/refreshSymbolCache')
 signal('shortEntry', 'PE', 22500, 'G5_PRICE', '10:00:00')
 wait(5)
@@ -428,13 +427,13 @@ wait(10)
 signal('shortExit', 'PE', 22300, 'G5_PRICE', '14:00:00')
 wait(8)
 t56 = trade_by_strategy('G5_PRICE')
-entry56   = t56.get('entrySignalPrice') if t56 else None
-exit56    = t56.get('exitSignalPrice')  if t56 else None
-pts56     = t56.get('pointsByTrade')    if t56 else None
-outcome56 = t56.get('tradeOutcome')     if t56 else None
-check('5.6a', t56 is not None and t56.get('tradeStatus') == 'CLOSED',
+entry56   = t56.get('entrySpot') if t56 else None
+exit56    = t56.get('exitSpot')  if t56 else None
+pts56     = t56.get('pointsPnl')    if t56 else None
+outcome56 = t56.get('result')     if t56 else None
+check('5.6a', t56 is not None and t56.get('status') == 'CLOSED',
       'Rollover price accumulation: trade CLOSED after rollover + final exit',
-      'status=' + str(t56.get('tradeStatus') if t56 else None))
+      'status=' + str(t56.get('status') if t56 else None))
 check('5.6b', entry56 == 45000.0,
       'Rollover price accumulation: entrySignalPrice = 22500+22500 = 45000',
       'entrySignalPrice=' + str(entry56))
