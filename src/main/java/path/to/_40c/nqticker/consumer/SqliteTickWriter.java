@@ -60,6 +60,10 @@ public class SqliteTickWriter extends AbstractTickConsumer {
             try { st.execute("ALTER TABLE nifty_ticks ADD COLUMN sym TEXT NOT NULL DEFAULT 'NIFTY-1'"); }
             catch (SQLException ignored) {}
             st.execute("CREATE INDEX IF NOT EXISTS idx_sym_ts ON nifty_ticks(sym, ts_ms)");
+            // ts_ms-only index: the monitor seeds a total-rows count with a WHERE ts_ms range
+            // and no sym filter. Without this index that query full-scans the whole table
+            // (idx_sym_ts is unusable because sym is its leading column).
+            st.execute("CREATE INDEX IF NOT EXISTS idx_ts ON nifty_ticks(ts_ms)");
         }
 
         conn.setAutoCommit(false);

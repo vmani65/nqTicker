@@ -36,6 +36,17 @@ public class MonitorServer implements AutoCloseable {
     private volatile String lastCeSym  = "";
     private volatile String lastPeSym  = "";
 
+    // Row-count state, maintained incrementally from the live tick stream instead of by
+    // re-querying SQLite every few seconds (a COUNT(*) over the multi-GB table was pinning a
+    // whole CPU core). Seeded once from the DB at startup so restarts mid-session stay accurate,
+    // then incremented per tick. All mutations happen on the single Chronicle consumer thread
+    // (via onTick); the status scheduler only reads them.
+    private volatile LocalDate counterDay      = null;
+    private volatile long      niftyTodayCount = 0;
+    private volatile long      totalTodayCount = 0;
+    private volatile long      todayMinTs      = 0;   // first NIFTY-1 tick ts today (0 = none)
+    private volatile long      todayMaxTs      = 0;   // last  NIFTY-1 tick ts today
+
     private record TickRow(long tsMs, double ltp, long vol, long oi) {}
 
     private final Object              niftyLock = new Object();
@@ -72,14 +83,57 @@ public class MonitorServer implements AutoCloseable {
         server.setExecutor(Executors.newSingleThreadExecutor());
         server.start();
 
+        seedCountersFromDb();
         statusScheduler.scheduleAtFixedRate(this::refreshStatusCache, 0, 3, TimeUnit.SECONDS);
+    }
+
+    /**
+     * One-time baseline of today's row counts from the DB, so a mid-session restart reports
+     * true totals rather than only ticks seen since startup. Both queries are index-backed
+     * (per-sym via idx_sym_ts, total via idx_ts) so this is cheap even on a large table.
+     */
+    private void seedCountersFromDb() {
+        LocalDate today      = LocalDate.now(IST);
+        long      todayStart = today.atStartOfDay(IST).toInstant().toEpochMilli();
+        long      todayEnd   = today.plusDays(1).atStartOfDay(IST).toInstant().toEpochMilli();
+
+        long nCount = 0, minTs = 0, maxTs = 0, tCount = 0;
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM nifty_ticks " +
+                "WHERE sym=? AND ts_ms >= ? AND ts_ms < ?")) {
+            ps.setString(1, NIFTY1);
+            ps.setLong(2, todayStart);
+            ps.setLong(3, todayEnd);
+            ResultSet rs = ps.executeQuery();
+            if (rs.next()) { nCount = rs.getLong(1); minTs = rs.getLong(2); maxTs = rs.getLong(3); }
+        } catch (SQLException ignored) {}
+
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT COUNT(*) FROM nifty_ticks WHERE ts_ms >= ? AND ts_ms < ?")) {
+            ps.setLong(1, todayStart);
+            ps.setLong(2, todayEnd);
+            ResultSet rs = ps.executeQuery();
+            if (rs.next()) tCount = rs.getLong(1);
+        } catch (SQLException ignored) {}
+
+        niftyTodayCount = nCount;
+        totalTodayCount = tCount;
+        todayMinTs      = minTs;
+        todayMaxTs      = maxTs;
+        counterDay      = today;
     }
 
     /** Called by SqliteTickWriter on every tick received from Chronicle. */
     public void onTick(long tsMs, String sym, double ltp, long vol, long oi) {
+        rollCountersIfNewDay(tsMs);
+        totalTodayCount++;                 // every tick stored by the writer also lands here
+
         TickRow row = new TickRow(tsMs, ltp, vol, oi);
         if (NIFTY1.equals(sym)) {
             lastTickMs = tsMs; lastLtp = ltp;
+            niftyTodayCount++;
+            if (todayMinTs == 0 || tsMs < todayMinTs) todayMinTs = tsMs;
+            if (tsMs > todayMaxTs)                     todayMaxTs = tsMs;
             synchronized (niftyLock) { pushRow(niftyBuf, row); }
         } else if (sym.endsWith("CE")) {
             lastCeSym = sym;
@@ -95,6 +149,18 @@ public class MonitorServer implements AutoCloseable {
         if (buf.size() > 50) buf.removeLast();
     }
 
+    /** Reset today's counters when the first tick of a new IST day arrives. */
+    private void rollCountersIfNewDay(long tsMs) {
+        LocalDate day = Instant.ofEpochMilli(tsMs).atZone(IST).toLocalDate();
+        if (!day.equals(counterDay)) {
+            niftyTodayCount = 0;
+            totalTodayCount = 0;
+            todayMinTs      = 0;
+            todayMaxTs      = 0;
+            counterDay      = day;
+        }
+    }
+
     // ── Handlers ───────────────────────────────────────────────────────────────
 
     private void handleStatus(HttpExchange ex) throws IOException {
@@ -104,30 +170,18 @@ public class MonitorServer implements AutoCloseable {
     private void refreshStatusCache() {
         try {
             LocalDate today      = LocalDate.now(IST);
-            long      todayStart = today.atStartOfDay(IST).toInstant().toEpochMilli();
-            long      todayEnd   = today.plusDays(1).atStartOfDay(IST).toInstant().toEpochMilli();
             long      marketOpen = today.atTime(9, 15).atZone(IST).toInstant().toEpochMilli();
             long      mktClose   = today.atTime(15, 30).atZone(IST).toInstant().toEpochMilli();
             long      now        = System.currentTimeMillis();
 
-            long niftyCount = 0, minTs = 0, maxTs = 0;
-            try (PreparedStatement ps = db.prepareStatement(
-                    "SELECT COUNT(*), MIN(ts_ms), MAX(ts_ms) FROM nifty_ticks " +
-                    "WHERE sym='NIFTY-1' AND ts_ms >= ? AND ts_ms < ?")) {
-                ps.setLong(1, todayStart);
-                ps.setLong(2, todayEnd);
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) { niftyCount = rs.getLong(1); minTs = rs.getLong(2); maxTs = rs.getLong(3); }
-            } catch (SQLException ignored) {}
-
-            long totalCount = 0;
-            try (PreparedStatement ps = db.prepareStatement(
-                    "SELECT COUNT(*) FROM nifty_ticks WHERE ts_ms >= ? AND ts_ms < ?")) {
-                ps.setLong(1, todayStart);
-                ps.setLong(2, todayEnd);
-                ResultSet rs = ps.executeQuery();
-                if (rs.next()) totalCount = rs.getLong(1);
-            } catch (SQLException ignored) {}
+            // Counts come from the in-memory tallies (seeded once, then incremented per tick) —
+            // no per-refresh SQLite scan. If the latest counters are for a prior day (e.g. before
+            // the first tick of a new session), report zero rather than yesterday's totals.
+            boolean sameDay    = today.equals(counterDay);
+            long    niftyCount = sameDay ? niftyTodayCount : 0;
+            long    totalCount = sameDay ? totalTodayCount : 0;
+            long    minTs      = sameDay ? todayMinTs      : 0;
+            long    maxTs      = sameDay ? todayMaxTs      : 0;
 
             boolean streaming = lastTickMs > now - 3000;
             boolean dbOk, dbPartial;

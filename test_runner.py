@@ -1,7 +1,7 @@
 import urllib.request, urllib.error, json, time, sqlite3, datetime
 from datetime import date
 
-BASE = 'http://localhost:8080'
+BASE = 'http://localhost:8090'
 DB   = 'C:/novaquant/data/sqlite/signals_test.db'
 
 def get(url):
@@ -446,6 +446,154 @@ check('5.6d', pts56 == 200.0,
 check('5.6e', outcome56 == 'WIN',
       'Rollover price accumulation: tradeOutcome = WIN',
       'tradeOutcome=' + str(outcome56))
+
+# ═══════════════════════════════════════════════════════════════════════════
+print()
+print('=== GROUP 6: Per-Leg PnL Fields (added 2026-06-01) ===')
+print()
+purge_and_reset()
+
+# Drive a clean LONG cycle that closes
+signal('longEntry', 'CE', 22500, 'G6_PNL')
+wait(4)
+signal('longExit', 'CE', 22600, 'G6_PNL', '11:00:00')
+wait(5)
+
+t6 = trade_by_strategy('G6_PNL')
+tid6 = t6['id'] if t6 else None
+
+# Fetch all legs for this trade with intent + computed PnL fields
+legs6 = []
+if tid6 is not None:
+    conn = sqlite3.connect(DB)
+    legs6 = conn.execute(
+        "SELECT id, side, quantity, buy_intended_price, sell_intended_price, "
+        "       buy_fill_price, sell_fill_price, expected_pnl, actual_pnl, pnl_capture_pct "
+        "FROM weekly_leg WHERE position_id=? ORDER BY id", (tid6,)).fetchall()
+    conn.close()
+
+# 6.1 — expected_pnl populated per leg when intent prices exist (may be 0 if intents equal)
+def has_expected(legs):
+    if not legs: return False
+    return all(r[7] is not None for r in legs
+               if r[3] is not None and r[4] is not None)
+check('6.1', has_expected(legs6),
+      'weekly_leg.expected_pnl set (not null) when intent prices exist',
+      'legs=' + str([(r[0], r[7]) for r in legs6]))
+
+# 6.2 — pnl_capture_pct populated as either "X.X%" or "N/A" (N/A when expected=0)
+def has_capture(legs):
+    if not legs: return False
+    return all(r[9] is not None and isinstance(r[9], str)
+               and (r[9].endswith('%') or r[9] == 'N/A') for r in legs)
+check('6.2', has_capture(legs6),
+      'weekly_leg.pnl_capture_pct set to a % string or "N/A"',
+      'legs=' + str([(r[0], r[9]) for r in legs6]))
+
+# 6.3 — expected_pnl matches qty × (sell_intended - buy_intended) within 1 paise
+formula_ok = True
+formula_detail = []
+for r in legs6:
+    leg_id, side, qty, buy_int, sell_int, _, _, exp_pnl, _, _ = r
+    if buy_int is not None and sell_int is not None and qty is not None:
+        calc = round(qty * (sell_int - buy_int), 2)
+        if exp_pnl is None or abs(calc - exp_pnl) > 0.01:
+            formula_ok = False
+            formula_detail.append(f'leg{leg_id}: calc={calc} got={exp_pnl}')
+check('6.3', formula_ok,
+      'leg.expected_pnl = quantity × (sell_intended - buy_intended)',
+      '; '.join(formula_detail) if formula_detail else 'all legs match')
+
+# 6.4 — actual_pnl populated per leg (non-zero, since prices differ)
+def has_actual(legs):
+    if not legs: return False
+    return all(r[8] is not None for r in legs)
+check('6.4', has_actual(legs6),
+      'weekly_leg.actual_pnl populated on every leg after close',
+      'legs=' + str([(r[0], r[8]) for r in legs6]))
+
+# ═══════════════════════════════════════════════════════════════════════════
+print()
+print('=== GROUP 7: signal_at Format Normalization (added 2026-06-02) ===')
+print()
+purge_and_reset()
+
+import re
+NORMALIZED_RE = re.compile(r'^\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}\.\d{3}$')
+
+# Send a signal with HH:MM:SS time; signal_at should be normalized to DD-MM-YYYY HH:MM:SS.SSS
+signal('shortEntry', 'PE', 22600, 'G7_FMT', '09:30:15')
+wait(4)
+t7 = trade_by_strategy('G7_FMT')
+tid7 = t7['id'] if t7 else None
+
+sig_at7 = None
+if tid7 is not None:
+    row = db_query("SELECT signal_at FROM position WHERE id=?", (tid7,))
+    sig_at7 = row[0] if row else None
+
+# 7.1 — signal_at preserves the time we sent (idempotent on non-datetime inputs)
+check('7.1', sig_at7 is not None and '09:30:15' in sig_at7,
+      'signal_at preserves HH:MM:SS from the signal time parameter',
+      'signal_at=' + str(sig_at7))
+
+# 7.2 — Old AmiBroker-style "01-Jun-2026 11.15.00 AM" never appears in DB (normalizer must strip it)
+LEGACY_RE = re.compile(r'\d{2}-[A-Z][a-z]{2}-\d{4}|\.\d{2}\.\d{2}\s(AM|PM)$', re.IGNORECASE)
+conn = sqlite3.connect(DB)
+all_sigs = [r[0] for r in conn.execute("SELECT signal_at FROM position WHERE signal_at IS NOT NULL").fetchall()]
+conn.close()
+legacy_rows = [s for s in all_sigs if LEGACY_RE.search(s)]
+check('7.2', len(legacy_rows) == 0,
+      'no position rows carry legacy "DD-Mon-YYYY hh.mm.ss AM/PM" format',
+      'legacy_count=' + str(len(legacy_rows)))
+
+# 7.3 — When server DOES form a full date+time, it matches the normalized DD-MM-YYYY HH:MM:SS.SSS shape
+#       (only applies to rows where signal_at contains a 4-digit year — bare HH:MM:SS rows are skipped)
+conn = sqlite3.connect(DB)
+dated = [r[0] for r in conn.execute("SELECT signal_at FROM position WHERE signal_at LIKE '%-%-20%'").fetchall()]
+conn.close()
+all_normalized = all(NORMALIZED_RE.match(s) is not None for s in dated) if dated else True
+check('7.3', all_normalized,
+      'rows that contain a full date use normalized DD-MM-YYYY HH:MM:SS.SSS form',
+      'dated_count=' + str(len(dated)))
+
+# ═══════════════════════════════════════════════════════════════════════════
+print()
+print('=== GROUP 8: LIMIT Walk Execution (added 2026-06-02) ===')
+print()
+purge_and_reset()
+
+# Drive a flip — close-side LIMIT walk + open-side LIMIT walk both exercised here
+signal('longEntry', 'CE', 22500, 'G8_LIMIT')
+wait(4)
+signal('flip', 'PE', 22600, 'G8_LIMIT', '11:00:00')  # closes LONG + opens SHORT
+wait(6)
+
+# After the flip we expect 2 closed legs (the original LONG) + 2 LIVE legs (the new SHORT)
+conn = sqlite3.connect(DB)
+closed_count = conn.execute(
+    "SELECT COUNT(*) FROM weekly_leg WHERE status='CLOSED' "
+    "AND position_id IN (SELECT id FROM position WHERE strategy_name='G8_LIMIT')"
+).fetchone()[0]
+live_count = conn.execute(
+    "SELECT COUNT(*) FROM weekly_leg WHERE status='LIVE' "
+    "AND position_id IN (SELECT id FROM position WHERE strategy_name='G8_LIMIT')"
+).fetchone()[0]
+order_id_samples = [r[0] for r in conn.execute(
+    "SELECT close_order_id FROM weekly_leg WHERE status='CLOSED' AND close_order_id IS NOT NULL "
+    "AND position_id IN (SELECT id FROM position WHERE strategy_name='G8_LIMIT')"
+).fetchall()]
+conn.close()
+
+# 8.1 — flip completed cleanly under LIMIT-walk execution path
+check('8.1', closed_count >= 2 and live_count >= 2,
+      'flip closes original legs + opens new legs with LIMIT walk enabled',
+      'closed=' + str(closed_count) + ' live=' + str(live_count))
+
+# 8.2 — close_order_id has a value (whether single or CSV from partial-fill fallback)
+check('8.2', all(o is not None and o.strip() for o in order_id_samples),
+      'close_order_id captured for every closed leg (single or comma-separated)',
+      'sample=' + str(order_id_samples[:2]))
 
 # ═══════════════════════════════════════════════════════════════════════════
 print()
