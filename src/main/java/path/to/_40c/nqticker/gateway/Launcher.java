@@ -81,6 +81,16 @@ public class Launcher {
         cmd.add("--add-opens"); cmd.add("java.base/java.nio=ALL-UNNAMED");
         cmd.add("--add-opens"); cmd.add("java.base/sun.nio.ch=ALL-UNNAMED");
         cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
+        // Heap tuning: these are low-allocation helper JVMs. Left on defaults each one
+        // floors at -Xms128m committed and is allowed up to -Xmx2g, and once idle (e.g.
+        // after market close) nothing triggers a GC, so G1 never hands the committed heap
+        // back. Across 7 JVMs on an 8 GB box that is ~900 MB of mostly-dead heap pinned
+        // overnight. Drop the floor, cap the ceiling per role, and let G1 uncommit idle
+        // heap every 5 min so the fleet shrinks outside market hours.
+        cmd.add("-XX:+UseG1GC");
+        cmd.add("-XX:G1PeriodicGCInterval=300000");
+        cmd.add("-Xms16m");
+        cmd.add("-Xmx" + maxHeapMb(mode) + "m");
         cmd.add("-Duser.timezone=Asia/Kolkata");
         cmd.add("-D" + LAUNCHED_FLAG + "=true");
         cmd.add("-D" + MODE_PROP + "=" + mode);
@@ -88,6 +98,14 @@ public class Launcher {
         cmd.add(jarPath);
         cmd.addAll(Arrays.asList(args));
         return new ProcessBuilder(cmd).inheritIO().start();
+    }
+
+    /** Per-role heap ceiling. Active consumers get headroom; idle/event-driven ones stay tiny. */
+    private static int maxHeapMb(String mode) {
+        return switch (mode) {
+            case "rollover", "open-buffer" -> 64;   // mostly idle: daily check / waits for arm signal
+            default                        -> 128;  // gateway, sqlite, recenter, log-aggregator
+        };
     }
 
     private static String resolveJarPath() throws URISyntaxException {

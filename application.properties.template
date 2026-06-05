@@ -1,0 +1,30 @@
+# ── AccelPix API ─────────────────────────────────────────────────────────────
+accelpix.api.base.url=https://apidata.accelpix.in
+accelpix.api.key=<your-accelpix-api-key>
+
+# ── Symbols to track (comma-separated, max 20 on your plan) ──────────────────
+accelpix.symbols=NIFTY-1
+
+# ── Polling ───────────────────────────────────────────────────────────────────
+accelpix.poll.interval.ms=250
+accelpix.http.timeout.ms=2000
+
+# SQLite output — path to the database file written by SqliteTickWriter
+sqlite.db.path=C:/novaquant/data/sqlite/nifty_ticks.db
+
+# Monitoring dashboard port — http://localhost:<port>
+monitor.port=9191
+
+# Open buffer consumer port — nqCore calls /arm-buffer here at 9:15 AM long exits
+open.buffer.port=9192
+
+# nqCore service URL — rollover trigger, recenter, and execute-close are fired here
+nqcore.url=http://localhost:8080
+
+# signals.db — nqCore's SQLite database (contains rollover_day)
+signals.db.path=C:/novaquant/data/sqlite/signals.db
+
+# ── Log aggregator — mobile dashboard ────────────────────────────────────────
+log.aggregator.port=9195
+log.aggregator.nq.path=C:/novaquant/nqTicker/logs/gateway.log
+log.aggregator.nv.path=C:/novaquant/nqCore/logs/nqcore-app.log
