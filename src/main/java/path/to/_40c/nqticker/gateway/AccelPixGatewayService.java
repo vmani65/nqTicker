@@ -135,10 +135,26 @@ public class AccelPixGatewayService implements AutoCloseable {
 
         buildRequestBody();
 
-        this.queue = ChronicleQueue.singleBuilder(AccelPixConfig.QUEUE_PATH)
-                .rollCycle(RollCycles.FAST_HOURLY)
-                .build();
-        this.appender = queue.createAppender();
+        // Chronicle init can fail transiently right after a forced reboot (shutdown /r /f):
+        // the hard-killed previous gateway may still hold the single-writer lock, or the
+        // memory-mapped files may not be ready yet. Guard it so a failure here CLOSES any
+        // partially-opened queue before propagating — otherwise a leaked queue would hold the
+        // writer lock and make every construction retry (see GatewayMain) fail too.
+        ChronicleQueue q = null;
+        ExcerptAppender a;
+        try {
+            q = ChronicleQueue.singleBuilder(AccelPixConfig.QUEUE_PATH)
+                    .rollCycle(RollCycles.FAST_HOURLY)
+                    .build();
+            a = q.createAppender();
+        } catch (RuntimeException e) {
+            if (q != null) {
+                try { q.close(); } catch (Exception ignore) { /* releasing the partial queue */ }
+            }
+            throw e;
+        }
+        this.queue = q;
+        this.appender = a;
 
         log.info("Gateway initialised. Queue: {}", AccelPixConfig.QUEUE_PATH);
         log.info("Symbols: {}", liveSymbols);

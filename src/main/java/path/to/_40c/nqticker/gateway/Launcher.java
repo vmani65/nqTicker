@@ -14,17 +14,21 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Self-relaunch trampoline — embeds JVM flags so plain "java -jar" works.
+ * Self-relaunch trampoline — embeds JVM flags so a plain "java -jar" works.
  *
- * Launches five child processes in parallel:
- *   gateway        — AccelPix poller + Chronicle writer   (GatewayMain)
- *   sqlite         — Chronicle reader + SQLite writer     (SqliteTickWriter)
- *   rollover       — Daily 14:47 rollover trigger          (RolloverTriggerConsumer)
- *   recenter       — Profit recenter liquidity sentinel    (ProfitRecenterConsumer)
+ * The app is always started as a plain {@code java -jar}, which lands on JVM defaults
+ * (-Xms128m/-Xmx2g, no periodic GC). So the first thing this does is re-launch itself
+ * once with the same lean heap/GC flags the children get (see {@link #addBaseFlags}),
+ * then the original bootstrap JVM exits — leaving the long-lived supervisor tuned too,
+ * not just the consumers. (JVM heap flags can only be set at launch, hence the re-exec.)
+ *
+ * The tuned supervisor then launches six child processes in parallel:
+ *   gateway        — AccelPix poller + Chronicle writer    (GatewayMain)
+ *   sqlite         — Chronicle reader + SQLite writer       (SqliteTickWriter)
+ *   rollover       — Daily 14:47 rollover trigger           (RolloverTriggerConsumer)
+ *   recenter       — Profit recenter liquidity sentinel     (ProfitRecenterConsumer)
  *   log-aggregator — Tails both log files, mobile dashboard (LogAggregatorService)
- *
- * NOTE: OpenBufferConsumer is NOT launched here — it has its own main() and must
- * be started separately if the 9:15 AM buffered-exit flow is needed.
+ *   open-buffer    — 9:15 AM buffered long-exit             (OpenBufferConsumer)
  *
  * When the gateway exits, all consumers are stopped and this process exits.
  */
@@ -32,6 +36,7 @@ public class Launcher {
 
     private static final String LAUNCHED_FLAG = "nqticker.launched";
     private static final String MODE_PROP     = "nqticker.mode";
+    private static final String PARENT_TUNED  = "nqticker.parent.tuned";
 
     public static void main(String[] args) throws Exception {
         if (System.getProperty(LAUNCHED_FLAG) != null) {
@@ -49,6 +54,20 @@ public class Launcher {
 
         String jarPath = resolveJarPath();
         String javaExe = ProcessHandle.current().info().command().orElse("java");
+
+        // Bootstrap on JVM defaults → re-launch the supervisor with lean flags, then exit.
+        // The re-exec carries PARENT_TUNED so the new supervisor skips this branch.
+        if (System.getProperty(PARENT_TUNED) == null) {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(javaExe);
+            addBaseFlags(cmd, 64);              // supervisor only waits on children — keep it tiny
+            cmd.add("-D" + PARENT_TUNED + "=true");
+            cmd.add("-jar");
+            cmd.add(jarPath);
+            cmd.addAll(Arrays.asList(args));
+            new ProcessBuilder(cmd).inheritIO().start();
+            return;                            // hand off to the tuned supervisor; bootstrap exits
+        }
 
         Process gateway      = launch(javaExe, jarPath, "gateway",       args);
         Process sqlite       = launch(javaExe, jarPath, "sqlite",        args);
@@ -77,27 +96,32 @@ public class Launcher {
             throws IOException {
         List<String> cmd = new ArrayList<>();
         cmd.add(javaExe);
-        cmd.add("--add-opens"); cmd.add("java.base/java.lang.reflect=ALL-UNNAMED");
-        cmd.add("--add-opens"); cmd.add("java.base/java.nio=ALL-UNNAMED");
-        cmd.add("--add-opens"); cmd.add("java.base/sun.nio.ch=ALL-UNNAMED");
-        cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
-        // Heap tuning: these are low-allocation helper JVMs. Left on defaults each one
-        // floors at -Xms128m committed and is allowed up to -Xmx2g, and once idle (e.g.
-        // after market close) nothing triggers a GC, so G1 never hands the committed heap
-        // back. Across 7 JVMs on an 8 GB box that is ~900 MB of mostly-dead heap pinned
-        // overnight. Drop the floor, cap the ceiling per role, and let G1 uncommit idle
-        // heap every 5 min so the fleet shrinks outside market hours.
-        cmd.add("-XX:+UseG1GC");
-        cmd.add("-XX:G1PeriodicGCInterval=300000");
-        cmd.add("-Xms16m");
-        cmd.add("-Xmx" + maxHeapMb(mode) + "m");
-        cmd.add("-Duser.timezone=Asia/Kolkata");
+        addBaseFlags(cmd, maxHeapMb(mode));
         cmd.add("-D" + LAUNCHED_FLAG + "=true");
         cmd.add("-D" + MODE_PROP + "=" + mode);
         cmd.add("-jar");
         cmd.add(jarPath);
         cmd.addAll(Arrays.asList(args));
         return new ProcessBuilder(cmd).inheritIO().start();
+    }
+
+    /**
+     * JVM flags shared by the supervisor and every child: Chronicle's module opens plus
+     * heap/GC tuning. These are low-allocation JVMs; on defaults each floors at -Xms128m
+     * committed and may grow to -Xmx2g, and once idle (e.g. after market close) nothing
+     * triggers a GC so G1 never hands the committed heap back. Drop the floor, cap the
+     * ceiling, and let G1 uncommit idle heap every 5 min so the fleet shrinks off-hours.
+     */
+    private static void addBaseFlags(List<String> cmd, int maxHeapMb) {
+        cmd.add("--add-opens"); cmd.add("java.base/java.lang.reflect=ALL-UNNAMED");
+        cmd.add("--add-opens"); cmd.add("java.base/java.nio=ALL-UNNAMED");
+        cmd.add("--add-opens"); cmd.add("java.base/sun.nio.ch=ALL-UNNAMED");
+        cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
+        cmd.add("-XX:+UseG1GC");
+        cmd.add("-XX:G1PeriodicGCInterval=300000");
+        cmd.add("-Xms16m");
+        cmd.add("-Xmx" + maxHeapMb + "m");
+        cmd.add("-Duser.timezone=Asia/Kolkata");
     }
 
     /** Per-role heap ceiling. Active consumers get headroom; idle/event-driven ones stay tiny. */
