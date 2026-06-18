@@ -69,7 +69,7 @@ The API key is gitignored (`application.properties` itself is ignored; commit on
 
 ## Build & Run
 
-Requires Java 17+ and Maven 3.x.
+Requires Java 25 and Maven 3.x. (The `Launcher` re-exec passes `--sun-misc-unsafe-memory-access` / `--enable-native-access`, which only exist on JDK 24+, so the app will not start on older JDKs.)
 
 ```bash
 cd C:/novaquant/nq-ticker

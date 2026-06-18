@@ -106,17 +106,17 @@ public class Launcher {
     }
 
     /**
-     * JVM flags shared by the supervisor and every child: Chronicle's module opens plus
-     * heap/GC tuning. These are low-allocation JVMs; on defaults each floors at -Xms128m
-     * committed and may grow to -Xmx2g, and once idle (e.g. after market close) nothing
-     * triggers a GC so G1 never hands the committed heap back. Drop the floor, cap the
-     * ceiling, and let G1 uncommit idle heap every 5 min so the fleet shrinks off-hours.
+     * JVM flags shared by the supervisor and every child: Chronicle's module opens, the JDK 25
+     * Unsafe/native-access allowances (JEP 498/472 — require JDK 24+), and heap/GC tuning that
+     * lets G1 uncommit idle heap every 5 min so the fleet shrinks off-hours.
      */
     private static void addBaseFlags(List<String> cmd, int maxHeapMb) {
         cmd.add("--add-opens"); cmd.add("java.base/java.lang.reflect=ALL-UNNAMED");
         cmd.add("--add-opens"); cmd.add("java.base/java.nio=ALL-UNNAMED");
         cmd.add("--add-opens"); cmd.add("java.base/sun.nio.ch=ALL-UNNAMED");
         cmd.add("--add-exports"); cmd.add("java.base/jdk.internal.ref=ALL-UNNAMED");
+        cmd.add("--sun-misc-unsafe-memory-access=allow");
+        cmd.add("--enable-native-access=ALL-UNNAMED");
         cmd.add("-XX:+UseG1GC");
         cmd.add("-XX:G1PeriodicGCInterval=300000");
         cmd.add("-Xms16m");
@@ -124,11 +124,15 @@ public class Launcher {
         cmd.add("-Duser.timezone=Asia/Kolkata");
     }
 
-    /** Per-role heap ceiling. Active consumers get headroom; idle/event-driven ones stay tiny. */
+    /**
+     * Per-role heap ceiling. Idle/event-driven roles stay tiny; the gateway needs 256m for the
+     * one-time full-master Jackson readTree spike (128m OOMs on JDK 25, taking the only writer down).
+     */
     private static int maxHeapMb(String mode) {
         return switch (mode) {
-            case "rollover", "open-buffer" -> 64;   // mostly idle: daily check / waits for arm signal
-            default                        -> 128;  // gateway, sqlite, recenter, log-aggregator
+            case "rollover", "open-buffer" -> 64;
+            case "gateway"                 -> 256;
+            default                        -> 128;
         };
     }
 
