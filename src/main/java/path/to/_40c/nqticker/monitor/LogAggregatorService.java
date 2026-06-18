@@ -94,7 +94,7 @@ public class LogAggregatorService implements AutoCloseable {
         nvTailer.start();
         abTailer.start();
         server.start();
-        log.info("LogAggregatorService started — http://localhost:{}", AccelPixConfig.LOG_AGGREGATOR_PORT);
+        log.info("LogAggregatorService started - http://localhost:{}", AccelPixConfig.LOG_AGGREGATOR_PORT);
     }
 
     @Override
@@ -291,7 +291,7 @@ public class LogAggregatorService implements AutoCloseable {
                 rd = formatRolloverDay(rs.getString(3));
             }
         } catch (Exception e) {
-            log.warn("handleSymbols: query failed — {}", e.getMessage());
+            log.warn("handleSymbols: query failed - {}", e.getMessage());
         }
         send(ex, "application/json",
                 "{\"thisWeek\":\"" + tw + "\",\"rollover\":\"" + rv + "\",\"rolloverDay\":\"" + rd + "\"}");
@@ -379,7 +379,7 @@ public class LogAggregatorService implements AutoCloseable {
                 "RECENTER",  m -> "Live trade — " + m.group(1) + " @ " + m.group(2) + " | armed: " + m.group(3)),
         p("Position symbols updated: (.+) \\(replaced:",
                 "RECENTER",  m -> "Symbols updated: " + m.group(1)),
-        p("Trade closed — evicting position symbols: (.+)",
+        p("Trade closed - evicting position symbols: (.+)",
                 "RECENTER",  m -> "Trade closed — evicted: " + m.group(1)),
         p("Gate 1 OPEN.*profit=([\\d.]+)pts",
                 "RECENTER",  m -> "Gate 1 open — " + m.group(1) + "pts profit"),
@@ -395,7 +395,7 @@ public class LogAggregatorService implements AutoCloseable {
                 "RECENTER",  m -> "Aborted — trade was closed before firing"),
         p("Recenter HTTP call failed",
                 "RECENTER",  m -> "HTTP call to nqCore failed"),
-        p("realize-profits response: HTTP (\\d+) — (.+)",
+        p("realize-profits response: HTTP (\\d+) - (.+)",
                 "RECENTER",  m -> "realize-profits → HTTP " + m.group(1) + "  " + m.group(2).trim()),
         p("\\[LIQUIDITY\\] (\\S+) spread widening.*spreadPct=([\\d.]+)%",
                 "LIQUIDITY", m -> m.group(1) + "  widening " + m.group(2) + "%  — timer started"),
@@ -413,7 +413,7 @@ public class LogAggregatorService implements AutoCloseable {
                 "BUFFER",    m -> "Target HIT @ " + m.group(1)),
         p("Open buffer: deadline.*niftyLtp=([\\d.]+)",
                 "BUFFER",    m -> "Deadline 09:28:59 reached @ " + m.group(1)),
-        p("execute-close response: HTTP (\\d+) — (.+)",
+        p("execute-close response: HTTP (\\d+) - (.+)",
                 "BUFFER",    m -> "execute-close → HTTP " + m.group(1) + "  " + m.group(2).trim()),
         p("Rollover check scheduled for (.+)",
                 "ROLLOVER",  m -> "Check scheduled " + m.group(1)),

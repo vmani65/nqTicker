@@ -68,7 +68,7 @@ public class GatewayMain {
                 // which previously let it escape and exit the JVM (taking the fleet down). We must
                 // retry on ANY construction failure so the gateway self-heals once the lock is
                 // reclaimable and the feed is ready.
-                log.error("Gateway construction attempt {} failed — retrying in {}s: {}",
+                log.error("Gateway construction attempt {} failed - retrying in {}s: {}",
                         attempt, backoff / 1000, e.toString());
                 Thread.sleep(backoff);
                 backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);

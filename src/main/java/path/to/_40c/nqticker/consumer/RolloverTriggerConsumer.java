@@ -62,13 +62,13 @@ public class RolloverTriggerConsumer implements AutoCloseable {
             LocalDate rolloverDay = readRolloverDay();
 
             if (rolloverDay == null) {
-                log.info("rollover_day not configured in signals.db — skipping.");
+                log.info("rollover_day not configured in signals.db - skipping.");
             } else if (!today.equals(rolloverDay)) {
-                log.info("Today ({}) is not rollover day ({}) — skipping.", today, rolloverDay);
+                log.info("Today ({}) is not rollover day ({}) - skipping.", today, rolloverDay);
             } else {
                 double ltp = readLatestNiftyLtp();
                 if (ltp <= 0) {
-                    log.warn("No NIFTY-1 LTP available in nifty_ticks.db — cannot fire trigger.");
+                    log.warn("No NIFTY-1 LTP available in nifty_ticks.db - cannot fire trigger.");
                 } else {
                     fireRollover(ltp);
                 }

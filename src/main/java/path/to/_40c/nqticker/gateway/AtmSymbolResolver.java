@@ -88,7 +88,7 @@ public class AtmSymbolResolver {
 
         Map.Entry<Long, Map<Integer, String[]>> entry = index.ceilingEntry(now);
         if (entry == null) {
-            log.warn("No upcoming NIFTY expiry found — master data may need refresh.");
+            log.warn("No upcoming NIFTY expiry found - master data may need refresh.");
             return null;
         }
 

@@ -155,10 +155,10 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         }
 
         if (gate1Open && !wasOpen) {
-            log.info("Gate 1 OPEN — profit={}pts > {}pts threshold. Liquidity watch armed.",
+            log.info("Gate 1 OPEN - profit={}pts > {}pts threshold. Liquidity watch armed.",
                     String.format("%.1f", profit), RECENTER_THRESHOLD);
         } else if (!gate1Open && wasOpen) {
-            log.info("Gate 1 CLOSED — profit={}pts dropped below {}pts.", String.format("%.1f", profit), RECENTER_THRESHOLD_CLOSE);
+            log.info("Gate 1 CLOSED - profit={}pts dropped below {}pts.", String.format("%.1f", profit), RECENTER_THRESHOLD_CLOSE);
         }
     }
 
@@ -198,12 +198,12 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         if (spreadPct >= SPREAD_WIDE_PCT) {
             if (t.spreadWideMs == 0) {
                 t.spreadWideMs = nowMs;
-                log.info("[LIQUIDITY] {} spread widening — spreadPct={}% timer started", symbol,
+                log.info("[LIQUIDITY] {} spread widening - spreadPct={}% timer started", symbol,
                         String.format("%.2f", spreadPct));
             }
         } else if (spreadPct < SPREAD_WIDE_PCT_CLOSE) {
             if (t.spreadWideMs != 0) {
-                log.info("[LIQUIDITY] {} spread normalised — spreadPct={}% timer reset", symbol,
+                log.info("[LIQUIDITY] {} spread normalised - spreadPct={}% timer reset", symbol,
                         String.format("%.2f", spreadPct));
             }
             t.spreadWideMs = 0;
@@ -299,7 +299,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                     return;
 
                 case LTP_STALE_BOOK_PRESENT:
-                    log.debug("[LIQUIDITY] {} LTP_STALE_BOOK_PRESENT — waiting, market repricing",
+                    log.debug("[LIQUIDITY] {} LTP_STALE_BOOK_PRESENT - waiting, market repricing",
                             entry.getKey());
                     break;
 
@@ -314,7 +314,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         try {
             // Fresh DB check — trade may have closed in the 30s since last cache refresh
             if (!isTradeStillLive()) {
-                log.info("Recenter aborted — trade no longer LIVE in signals.db");
+                log.info("Recenter aborted - trade no longer LIVE in signals.db");
                 cachedEntryPrice  = null;
                 cachedDirection   = null;
                 lastRecenterLtp   = null;
@@ -336,7 +336,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                 gate1Open       = false; // reset — DB refresh will re-evaluate
                 log.info("Recenter fired successfully. New baseline={}", lastNiftyLtp);
             } else {
-                log.warn("Recenter HTTP call failed — will retry after cooldown expires");
+                log.warn("Recenter HTTP call failed - will retry after cooldown expires");
             }
         } finally {
             recenterInFlight.set(false);
@@ -393,7 +393,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                     gate1Open        = false;
                     liquidityTrackers = Collections.emptyMap();
                     if (hadTrade) {
-                        log.info("Trade closed — evicting position symbols: {}", evicted);
+                        log.info("Trade closed - evicting position symbols: {}", evicted);
                     } else {
                         log.debug("Trade cache refreshed: no live trade");
                     }
@@ -440,7 +440,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             HttpResponse<String> response = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
-            log.info("realize-profits response: HTTP {} — {}", response.statusCode(), response.body());
+            log.info("realize-profits response: HTTP {} - {}", response.statusCode(), response.body());
             return response.statusCode() == 200;
         } catch (Exception e) {
             log.error("Failed to call realize-profits at {}: {}", url, e.getMessage());

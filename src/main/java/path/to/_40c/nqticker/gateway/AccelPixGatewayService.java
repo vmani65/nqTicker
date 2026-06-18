@@ -129,7 +129,7 @@ public class AccelPixGatewayService implements AutoCloseable {
         try {
             resolver = new AtmSymbolResolver(httpClient);
         } catch (IOException e) {
-            log.warn("Could not load option master data — ATM symbols disabled: {}", e.getMessage());
+            log.warn("Could not load option master data - ATM symbols disabled: {}", e.getMessage());
         }
         this.atmResolver = resolver;
 
@@ -209,7 +209,7 @@ public class AccelPixGatewayService implements AutoCloseable {
                 pollErrorCount++;
                 long now = System.currentTimeMillis();
                 if (now - pollErrorLastLogMs >= WARN_THROTTLE_MS) {
-                    log.warn("Poll error (will retry) — {} occurrence(s) in last {}s: {}",
+                    log.warn("Poll error (will retry) - {} occurrence(s) in last {}s: {}",
                             pollErrorCount, WARN_THROTTLE_MS / 1000, e.getMessage());
                     pollErrorCount     = 0;
                     pollErrorLastLogMs = now;
@@ -236,7 +236,7 @@ public class AccelPixGatewayService implements AutoCloseable {
                 httpErrorCount++;
                 long now = System.currentTimeMillis();
                 if (now - httpErrorLastLogMs >= WARN_THROTTLE_MS) {
-                    log.warn("AccelPix HTTP {} — {} occurrence(s) in last {}s",
+                    log.warn("AccelPix HTTP {} - {} occurrence(s) in last {}s",
                             response.code(), httpErrorCount, WARN_THROTTLE_MS / 1000);
                     httpErrorCount     = 0;
                     httpErrorLastLogMs = now;
@@ -256,7 +256,7 @@ public class AccelPixGatewayService implements AutoCloseable {
                 emptyQuoteCount++;
                 long now = System.currentTimeMillis();
                 if (now - emptyQuoteLastLogMs >= WARN_THROTTLE_MS) {
-                    log.warn("AccelPix empty quote array during market hours — {} occurrence(s) in last {}s",
+                    log.warn("AccelPix empty quote array during market hours - {} occurrence(s) in last {}s",
                             emptyQuoteCount, WARN_THROTTLE_MS / 1000);
                     emptyQuoteCount     = 0;
                     emptyQuoteLastLogMs = now;
@@ -328,7 +328,7 @@ public class AccelPixGatewayService implements AutoCloseable {
              ResultSet rs = st.executeQuery(sql)) {
             while (rs.next()) fresh.add(rs.getString(1));
         } catch (Exception e) {
-            log.warn("refreshPositionSymbols: query failed — {}", e.getMessage());
+            log.warn("refreshPositionSymbols: query failed - {}", e.getMessage());
             return;  // keep existing set on error
         }
 

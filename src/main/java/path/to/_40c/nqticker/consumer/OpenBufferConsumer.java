@@ -78,7 +78,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
         long delayMs = java.time.Duration.between(now, shutdownAt).toMillis();
 
         if (delayMs <= 0) {
-            log.info("Open buffer: started after 09:30 — buffer window already closed, exiting");
+            log.info("Open buffer: started after 09:30 - buffer window already closed, exiting");
             System.exit(0);
         }
 
@@ -87,7 +87,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
             t.setDaemon(true);
             return t;
         }).schedule(() -> {
-            log.info("Open buffer: 09:30 reached — buffer window closed, stopping");
+            log.info("Open buffer: 09:30 reached - buffer window closed, stopping");
             System.exit(0);
         }, delayMs, TimeUnit.MILLISECONDS);
 
@@ -137,7 +137,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
         double openPrice = parseDouble(query, "openPrice");
 
         if (openPrice <= 0) {
-            log.warn("arm-buffer: missing or invalid openPrice — query={}", query);
+            log.warn("arm-buffer: missing or invalid openPrice - query={}", query);
             respond(ex, 400, "missing openPrice");
             return;
         }
@@ -168,7 +168,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
             HttpResponse<String> resp = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
-            log.info("execute-close response: HTTP {} — {}", resp.statusCode(), resp.body());
+            log.info("execute-close response: HTTP {} - {}", resp.statusCode(), resp.body());
         } catch (Exception e) {
             log.error("Failed to call execute-close at {}: {}", url, e.getMessage());
         }
