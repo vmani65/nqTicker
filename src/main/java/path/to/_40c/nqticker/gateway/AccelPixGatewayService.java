@@ -147,7 +147,10 @@ public class AccelPixGatewayService implements AutoCloseable {
                     .rollCycle(RollCycles.FAST_HOURLY)
                     .build();
             a = q.createAppender();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
+            // Catch Error too: a stale write-lock after a forced reboot can surface as a
+            // Chronicle Error/lock-timeout. Close the partially-opened queue on ANY failure so it
+            // doesn't keep holding the writer lock and starve the construction retry (GatewayMain).
             if (q != null) {
                 try { q.close(); } catch (Exception ignore) { /* releasing the partial queue */ }
             }

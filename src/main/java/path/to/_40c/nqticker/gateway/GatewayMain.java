@@ -62,7 +62,12 @@ public class GatewayMain {
                 AccelPixGatewayService gateway = new AccelPixGatewayService();
                 if (attempt > 1) log.info("Gateway construction succeeded on attempt {}.", attempt);
                 return gateway;
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Catch Throwable, not just Exception: the post-reboot Chronicle stale-write-lock
+                // failure surfaces as an Error/lock-timeout that a plain catch(Exception) misses —
+                // which previously let it escape and exit the JVM (taking the fleet down). We must
+                // retry on ANY construction failure so the gateway self-heals once the lock is
+                // reclaimable and the feed is ready.
                 log.error("Gateway construction attempt {} failed — retrying in {}s: {}",
                         attempt, backoff / 1000, e.toString());
                 Thread.sleep(backoff);
