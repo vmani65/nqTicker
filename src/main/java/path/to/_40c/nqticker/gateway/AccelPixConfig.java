@@ -91,12 +91,22 @@ public final class AccelPixConfig {
                     "C:/novaquant/amibroker-automator/logs");
 
     // ── Chronicle Queue ───────────────────────────────────────────────────────
-    // Linux production: /dev/shm/nqcore/ticks  (RAM-backed tmpfs)
-    // Windows:          C:/novaquant/data/ticks
-    public static final String QUEUE_PATH =
-            System.getProperty("os.name").toLowerCase().contains("win")
-                    ? "C:/novaquant/data/ticks"
-                    : "/dev/shm/nqcore/ticks";
+    public static final String QUEUE_PATH = resolveQueuePath();
+
+    /**
+     * Resolves the Chronicle queue path. Override order: -Dqueue.path > queue.path property > OS
+     * default (Linux /dev/shm/nqcore/ticks RAM-backed tmpfs, Windows C:/novaquant/data/ticks). The
+     * override lets an isolated test run point at its own queue without touching the production tick
+     * stream; prod sets nothing and keeps the OS default.
+     */
+    private static String resolveQueuePath() {
+        String osDefault = System.getProperty("os.name").toLowerCase().contains("win")
+                ? "C:/novaquant/data/ticks"
+                : "/dev/shm/nqcore/ticks";
+        String sysProp = System.getProperty("queue.path");
+        if (sysProp != null && !sysProp.isBlank()) return sysProp;
+        return PROPS.getProperty("queue.path", osDefault);
+    }
 
     private AccelPixConfig() {}
 }
