@@ -1,8 +1,12 @@
-# nQ-ticker
+# nqTicker — Low-Latency Market Data & Trading Co-Process
+
+[![Build](https://github.com/vmani65/nqTicker/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/vmani65/nqTicker/actions/workflows/build.yml)
+![Java](https://img.shields.io/badge/Java-25%20LTS-1e6cb3?logo=openjdk&logoColor=white)
+![Chronicle Queue](https://img.shields.io/badge/Chronicle%20Queue-2026.9-6aa84f)
 
 **A low-latency NSE market-data pipeline and trading co-process in Java, built on Chronicle Queue with a zero-allocation hot path.**
 
-nQ-ticker ingests live NIFTY futures and options quotes, publishes them to a memory-mapped ring buffer, and runs a fleet of isolated consumer processes that make real trading decisions — liquidity-aware profit recentering, buffered open exits, and expiry rollover — against a live order-execution service. It runs unattended through every NSE session.
+nqTicker ingests live NIFTY futures and options quotes, publishes them to a memory-mapped ring buffer, and runs a fleet of isolated consumer processes that make real trading decisions — liquidity-aware profit recentering, buffered open exits, and expiry rollover — against a live order-execution service. It runs unattended through every NSE session.
 
 The upstream feed is a 250 ms REST poll (vendor plan constraint), so this is not an exchange-colocated tick-to-trade system — but everything downstream of ingest is engineered as if it were. Swap the poller for a real multicast/websocket feed handler and the rest of the pipeline carries over unchanged.
 
@@ -38,7 +42,7 @@ AccelPix REST ──► Gateway ──► Chronicle Queue ──┬──► Sql
 
 - **Gateway** polls AccelPix, parses JSON (Jackson, reused `ObjectMapper`), and appends each tick as a flat wire record. It dynamically manages the poll set: NIFTY-1 always, plus the current **ATM CE/PE** (strike re-resolved on every NIFTY tick as price crosses 50-point boundaries) and any **live position legs** (refreshed from the execution service's SQLite every 30 s).
 - **Consumers** are independent JVM processes extending `AbstractTickConsumer` — Chronicle tailer, reusable struct, dedicated max-priority thread, pluggable pause strategy.
-- **novaquant** (separate service, same host) owns order execution. nQ-ticker triggers it over localhost HTTP and reads its signals database read-only.
+- **novaquant** (separate service, same host) owns order execution. nqTicker triggers it over localhost HTTP and reads its signals database read-only.
 
 ---
 
@@ -76,7 +80,7 @@ Once daily at 14:47 IST, checks the configured rollover day and, when due, trigg
 ## Observability
 
 - **MonitorServer (`:9191`)** — live three-column dashboard (NIFTY-1 / ATM CE / ATM PE): LTP, volume, OI, last 50 ticks, streaming-health and DB-coverage badges.
-- **LogAggregatorService (`:9195`)** — tails both nQ-ticker's and novaquant's logs, extracts business events into a merged chronological timeline (mobile-friendly), and derives **active-state banners** (Gate 1 open / buffer armed / recenter in flight) from paired start/end events. Built for checking system state from a phone during market hours.
+- **LogAggregatorService (`:9195`)** — tails both nqTicker's and novaquant's logs, extracts business events into a merged chronological timeline (mobile-friendly), and derives **active-state banners** (Gate 1 open / buffer armed / recenter in flight) from paired start/end events. Built for checking system state from a phone during market hours.
 - Per-tick logging is DEBUG-only; WARN-level noise (HTTP errors, empty quotes) is rate-limited to one summary line per minute so a bad hour doesn't produce a million-line log. Appenders are async and `neverBlock` — logging can drop lines, never stall a decision thread.
 
 ---
