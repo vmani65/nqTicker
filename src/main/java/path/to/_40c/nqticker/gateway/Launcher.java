@@ -1,5 +1,6 @@
 package path.to._40c.nqTicker.gateway;
 
+import path.to._40c.nqTicker.consumer.AmiBrokerFeedConsumer;
 import path.to._40c.nqTicker.consumer.OpenBufferConsumer;
 import path.to._40c.nqTicker.consumer.ProfitRecenterConsumer;
 import path.to._40c.nqTicker.consumer.RolloverTriggerConsumer;
@@ -22,13 +23,14 @@ import java.util.List;
  * then the original bootstrap JVM exits — leaving the long-lived supervisor tuned too,
  * not just the consumers. (JVM heap flags can only be set at launch, hence the re-exec.)
  *
- * The tuned supervisor then launches six child processes in parallel:
+ * The tuned supervisor then launches seven child processes in parallel:
  *   gateway        — AccelPix poller + Chronicle writer    (GatewayMain)
  *   sqlite         — Chronicle reader + SQLite writer       (SqliteTickWriter)
  *   rollover       — Daily 14:47 rollover trigger           (RolloverTriggerConsumer)
  *   recenter       — Profit recenter liquidity sentinel     (ProfitRecenterConsumer)
  *   log-aggregator — Tails both log files, mobile dashboard (LogAggregatorService)
  *   open-buffer    — 9:15 AM buffered long-exit             (OpenBufferConsumer)
+ *   ab-feed        — AmiBroker data plugin feed, TCP 9193   (AmiBrokerFeedConsumer)
  *
  * When the gateway exits, all consumers are stopped and this process exits.
  */
@@ -47,6 +49,7 @@ public class Launcher {
                 case "recenter"      -> ProfitRecenterConsumer.main(args);
                 case "log-aggregator" -> LogAggregatorService.main(args);
                 case "open-buffer"   -> OpenBufferConsumer.main(args);
+                case "ab-feed"       -> AmiBrokerFeedConsumer.main(args);
                 default              -> GatewayMain.main(args);
             }
             return;
@@ -75,6 +78,13 @@ public class Launcher {
         Process recenter     = launch(javaExe, jarPath, "recenter",      args);
         Process logAggregator = launch(javaExe, jarPath, "log-aggregator", args);
         Process openBuffer   = launch(javaExe, jarPath, "open-buffer",   args);
+        // The AmiBroker feed is not part of trading: failing to start it must not stop the rest.
+        Process abFeed = null;
+        try {
+            abFeed = launch(javaExe, jarPath, "ab-feed", args);
+        } catch (IOException e) {
+            System.err.println("ab-feed could not be started: " + e);
+        }
 
         // Block until gateway exits; then bring down all consumers
         int exitCode = gateway.waitFor();
@@ -83,11 +93,13 @@ public class Launcher {
         recenter.destroyForcibly();
         logAggregator.destroyForcibly();
         openBuffer.destroyForcibly();
+        if (abFeed != null) abFeed.destroyForcibly();
         sqlite.waitFor();
         rollover.waitFor();
         recenter.waitFor();
         logAggregator.waitFor();
         openBuffer.waitFor();
+        if (abFeed != null) abFeed.waitFor();
 
         System.exit(exitCode);
     }
@@ -132,6 +144,7 @@ public class Launcher {
         return switch (mode) {
             case "rollover", "open-buffer" -> 64;
             case "gateway"                 -> 256;
+            case "ab-feed"                 -> 128;   // a 10-day replay is read a day at a time
             default                        -> 128;
         };
     }

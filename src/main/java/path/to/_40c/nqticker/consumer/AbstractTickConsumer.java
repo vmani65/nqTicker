@@ -73,6 +73,13 @@ public abstract class AbstractTickConsumer implements AutoCloseable {
      */
     protected abstract void onTick(TickData tick);
 
+    /**
+     * Return true to skip whatever is already in the queue and receive only ticks written
+     * after the read loop starts, instead of resuming from the saved cursor. For consumers
+     * that must never treat a backlog as live data. Default: resume from the saved cursor.
+     */
+    protected boolean startFromEnd() { return false; }
+
     // ── Public API ─────────────────────────────────────────────────────────────
 
     public void start() {
@@ -100,6 +107,11 @@ public abstract class AbstractTickConsumer implements AutoCloseable {
 
     private void readLoop() {
         log.info("[{}] Read loop started.", consumerId());
+
+        if (startFromEnd()) {
+            tailer.toEnd();
+            log.info("[{}] Skipped to the end of the queue.", consumerId());
+        }
 
         while (running) {
             try (DocumentContext dc = tailer.readingDocument()) {

@@ -251,7 +251,7 @@ all_weekly = [w for t in tt for w in t.get('legs', [])]
 closed_legs = [w for w in all_weekly if w['status'] == 'CLOSED']
 live_legs   = [w for w in all_weekly if w['status'] == 'LIVE']
 trade_live  = live_list[0] if live_list else None
-realized    = trade_live.get('realizedPoints', 0) if trade_live else 0
+realized    = trade_live.get('bankedPoints', 0) if trade_live else 0
 check('3.1a', trade_live is not None,
       'After 1st recenter: trade stays LIVE')
 check('3.1b', len(closed_legs) >= 2,
@@ -261,8 +261,8 @@ check('3.1c', len(live_legs) >= 2,
       'After 1st recenter: new legs opened',
       str(len(live_legs)) + ' live legs')
 check('3.1d', realized != 0,
-      'realizedPoints set after first recenter (now in JSON response)',
-      'realizedPoints=' + str(realized))
+      'bankedPoints set after first recenter (now in JSON response)',
+      'bankedPoints=' + str(realized))
 
 # 3.2 Second recenter (accumulated realized points)
 rp_before = realized
@@ -270,9 +270,9 @@ api('/api/realize-profits?currentPrice=23300')
 wait(7)
 tt2 = trades()
 trade2 = next((t for t in tt2 if t['status'] == 'LIVE'), None)
-rp_after = trade2.get('realizedPoints', 0) if trade2 else 0
+rp_after = trade2.get('bankedPoints', 0) if trade2 else 0
 check('3.2', rp_after > rp_before,
-      '2nd recenter: realizedPoints accumulated additively',
+      '2nd recenter: bankedPoints accumulated additively',
       str(rp_before) + ' -> ' + str(rp_after))
 
 # 3.3 Final close after 2 recenters
@@ -283,7 +283,7 @@ closed_rctr = next((t for t in trades() if t.get('strategyName') == 'G3_RCTR'
 check('3.3', closed_rctr is not None,
       'Final close after 2 recenters: trade CLOSED',
       'pts=' + str(closed_rctr['pointsPnl'] if closed_rctr else None)
-      + ' realized=' + str(closed_rctr.get('realizedPoints') if closed_rctr else None))
+      + ' realized=' + str(closed_rctr.get('bankedPoints') if closed_rctr else None))
 
 # 3.4 Recenter with no LIVE trade — should return gracefully (not crash)
 purge_and_reset()
@@ -301,9 +301,10 @@ wait(7)
 tt3 = trades()
 live3 = next((t for t in tt3 if t['status'] == 'LIVE'), None)
 new_live_legs = [w for w in (live3.get('legs', []) if live3 else []) if w['status'] == 'LIVE']
-uses_rollover = any('26505' in (w.get('exchangeSymbol') or '') for w in new_live_legs)
+roll_sym_35 = (db_query('SELECT rollover_symbol FROM weekly_symbol WHERE id=1') or [None])[0]
+uses_rollover = bool(roll_sym_35) and any(roll_sym_35 in (w.get('exchangeSymbol') or '') for w in new_live_legs)
 check('3.5', uses_rollover,
-      'Recenter with rolloverComplete=true uses rollover_symbol (26505)',
+      'Recenter with rolloverComplete=true uses rollover_symbol (' + str(roll_sym_35) + ')',
       'symbols=' + str([w.get('exchangeSymbol') for w in new_live_legs]))
 db_exec('UPDATE weekly_symbol SET rollover_complete=0 WHERE id=1')
 signal('shortExit', 'PE', 22200, 'G3_ROLL_R', '14:00:00')
@@ -354,12 +355,13 @@ rc_5_1 = db_query('SELECT rollover_complete FROM weekly_symbol WHERE id=1')[0]
 tt5 = trades()
 live5 = next((t for t in tt5 if t['status'] == 'LIVE'), None)
 live_legs5 = [w for w in (live5.get('legs', []) if live5 else []) if w['status'] == 'LIVE']
-uses_rollover5 = any('26505' in (w.get('exchangeSymbol') or '') for w in live_legs5)
+roll_sym_51 = (db_query('SELECT rollover_symbol FROM weekly_symbol WHERE id=1') or [None])[0]
+uses_rollover5 = bool(roll_sym_51) and any(roll_sym_51 in (w.get('exchangeSymbol') or '') for w in live_legs5)
 check('5.1a', rc_5_1 == 1,
       'Rollover: rollover_complete=true in DB',
       'rollover_complete=' + str(rc_5_1))
 check('5.1b', uses_rollover5,
-      'Rollover: new LIVE legs use rollover_symbol (26505)',
+      'Rollover: new LIVE legs use rollover_symbol (' + str(roll_sym_51) + ')',
       'symbols=' + str([w.get('exchangeSymbol') for w in live_legs5]))
 
 # 5.2 Rollover skipped (wrong day — tomorrow)
@@ -406,16 +408,17 @@ check('5.5', sym_after[0] == sym_before[1],
       'Post-rollover close: this_week_symbol promoted to rollover_symbol',
       'before=' + str(sym_before) + ' after=' + str(sym_after))
 
-# 5.6 entrySignalPrice and exitSignalPrice accumulate across a rollover
+# 5.6 rollover banks the closed segment; entrySpot/exitSpot stay untouched
 #
 # Design: a trade can span 5-10 days and roll over multiple times (weekly
-# options expire in 7 days). Both prices must accumulate so that:
-#   pointsByTrade = net NIFTY movement from original entry to final exit
+# options expire in 7 days). Each rollover banks (baseline → rollover spot)
+# into bankedPoints and resets baselineSpot, so that:
+#   pointsByTrade = bankedPoints + final segment = net NIFTY movement
 #
 # shortEntry at 22500 → rollover at 22500 → shortExit at 22300
-#   entrySignalPrice = 22500 (open) + 22500 (rollover) = 45000
-#   exitSignalPrice  =      0       + 22500 (rollover) + 22300 (close) = 44800
-#   pointsByTrade (SHORT = entry − exit)  = 45000 − 44800 = 200  → WIN
+#   entrySpot = 22500 (immutable original entry), exitSpot = 22300 (final exit)
+#   rollover segment = 22500 − 22500 = 0 banked; baseline stays 22500
+#   pointsByTrade (SHORT) = 0 + (22500 − 22300) = 200  → WIN
 #
 purge_and_reset()
 db_exec('UPDATE weekly_symbol SET rollover_day=?, rollover_complete=0 WHERE id=1', (today_epoch,))
@@ -434,17 +437,17 @@ outcome56 = t56.get('result')     if t56 else None
 check('5.6a', t56 is not None and t56.get('status') == 'CLOSED',
       'Rollover price accumulation: trade CLOSED after rollover + final exit',
       'status=' + str(t56.get('status') if t56 else None))
-check('5.6b', entry56 == 45000.0,
-      'Rollover price accumulation: entrySignalPrice = 22500+22500 = 45000',
-      'entrySignalPrice=' + str(entry56))
-check('5.6c', exit56 == 44800.0,
-      'Rollover price accumulation: exitSignalPrice = 22500+22300 = 44800',
-      'exitSignalPrice=' + str(exit56))
+check('5.6b', entry56 == 22500.0,
+      'Rollover: entrySpot untouched (immutable original entry) = 22500',
+      'entrySpot=' + str(entry56))
+check('5.6c', exit56 == 22300.0,
+      'Rollover: exitSpot = final exit spot = 22300',
+      'exitSpot=' + str(exit56))
 check('5.6d', pts56 == 200.0,
-      'Rollover price accumulation: pointsByTrade = 200 (SHORT, NIFTY down 200)',
+      'Rollover banking: pointsByTrade = banked(0) + (22500-22300) = 200',
       'pointsByTrade=' + str(pts56))
 check('5.6e', outcome56 == 'WIN',
-      'Rollover price accumulation: tradeOutcome = WIN',
+      'Rollover banking: tradeOutcome = WIN',
       'tradeOutcome=' + str(outcome56))
 
 # ═══════════════════════════════════════════════════════════════════════════
