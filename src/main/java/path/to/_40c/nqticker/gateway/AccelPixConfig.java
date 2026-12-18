@@ -69,6 +69,10 @@ public final class AccelPixConfig {
     public static final int OPEN_BUFFER_PORT =
             Integer.parseInt(PROPS.getProperty("open.buffer.port", "9192"));
 
+    // ── AmiBroker feed consumer TCP port (127.0.0.1 only) ──────────────────────
+    public static final int AB_FEED_PORT =
+            Integer.parseInt(PROPS.getProperty("ab.feed.port", "9193"));
+
     // ── nqCore integration ────────────────────────────────────────────────────
     public static final String NQCORE_URL =
             PROPS.getProperty("nqcore.url", "http://localhost:8080");
