@@ -77,7 +77,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
     // ── Cached from signals.db (refreshed every 30s) ─────────────────────────
-    private volatile Double cachedEntryPrice = null;
+    private volatile Double cachedBaselineSpot = null;
     private volatile String cachedDirection  = null;
 
     // ── NIFTY state ───────────────────────────────────────────────────────────
@@ -89,7 +89,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     // ── Post-recenter in-memory baseline ─────────────────────────────────────
     /** LTP at the moment the last recenter fired. Baseline for the next profit check
-     *  until the DB refresh picks up the new entry_spot from novaquant. */
+     *  until the DB refresh picks up the new baseline_spot from novaquant. */
     private volatile Double lastRecenterLtp = null;
 
     // ── Timing ────────────────────────────────────────────────────────────────
@@ -135,14 +135,14 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             lastRefreshMs = nowMs;
         }
 
-        if (cachedEntryPrice == null || cachedDirection == null) {
+        if (cachedBaselineSpot == null || cachedDirection == null) {
             gate1Open = false;
             return;
         }
 
         // Profit relative to last-known baseline (in-memory takes priority so the
         // new baseline is effective immediately after firing, before DB refresh)
-        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice;
+        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedBaselineSpot;
         double profit   = "LONG".equals(cachedDirection)
                 ? tick.ltp - baseline
                 : baseline - tick.ltp;
@@ -261,21 +261,27 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     /**
      * Checks every live leg. If ANY leg is in a trigger state, fires recenter.
      * Called on CE/PE ticks when Gate 1 is open.
+     *
+     * The system property nqticker.test.bypassTimeGuards (default false → prod behaviour unchanged)
+     * skips the market-hours/open-settle/rollover-block windows so an isolated integration run can
+     * fire outside 09:15–15:20 IST. Never set in production.
      */
     private void checkAndFireIfIlliquid(long nowMs) {
         if (nowMs - lastRecenterMs < COOLDOWN_MS) return;
         if (recenterInFlight.get()) return;
 
-        LocalTime nowIst = LocalTime.now(IST);
-        if (nowIst.isBefore(MARKET_OPEN) || nowIst.isAfter(MARKET_CLOSE)) return;
-        if (nowIst.isBefore(OPEN_SETTLE_UNTIL)) return;
-        if (!nowIst.isBefore(ROLLOVER_BLOCK_FROM) && !nowIst.isAfter(ROLLOVER_BLOCK_UNTIL)) return;
+        if (!Boolean.getBoolean("nqticker.test.bypassTimeGuards")) {
+            LocalTime nowIst = LocalTime.now(IST);
+            if (nowIst.isBefore(MARKET_OPEN) || nowIst.isAfter(MARKET_CLOSE)) return;
+            if (nowIst.isBefore(OPEN_SETTLE_UNTIL)) return;
+            if (!nowIst.isBefore(ROLLOVER_BLOCK_FROM) && !nowIst.isAfter(ROLLOVER_BLOCK_UNTIL)) return;
+        }
 
-        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice;
+        double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedBaselineSpot;
         double profit   = "LONG".equals(cachedDirection)
                 ? lastNiftyLtp - baseline
                 : baseline - lastNiftyLtp;
-        String tradeCtx = String.format("direction=%s entry=%.1f niftyLtp=%.1f profit=%.1fpts",
+        String tradeCtx = String.format("direction=%s baseline=%.1f niftyLtp=%.1f profit=%.1fpts",
                 cachedDirection, baseline, lastNiftyLtp, profit);
 
         for (Map.Entry<String, LiquidityTracker> entry : liquidityTrackers.entrySet()) {
@@ -315,7 +321,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             // Fresh DB check — trade may have closed in the 30s since last cache refresh
             if (!isTradeStillLive()) {
                 log.info("Recenter aborted - trade no longer LIVE in signals.db");
-                cachedEntryPrice  = null;
+                cachedBaselineSpot  = null;
                 cachedDirection   = null;
                 lastRecenterLtp   = null;
                 gate1Open         = false;
@@ -325,7 +331,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
             log.info("Recenter firing | direction={} baseline={} niftyLtp={}",
                     cachedDirection,
-                    lastRecenterLtp != null ? lastRecenterLtp : cachedEntryPrice,
+                    lastRecenterLtp != null ? lastRecenterLtp : cachedBaselineSpot,
                     lastNiftyLtp);
 
             boolean ok = callRealizeProfits(lastNiftyLtp);
@@ -360,35 +366,39 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /**
-     * Reads live trade entry price, direction, and position symbols from signals.db.
+     * Reads live trade baseline spot, direction, and position symbols from signals.db.
      * Maintains existing LiquidityTracker state for symbols that haven't changed
      * — preserves spread history and timers across refresh cycles.
+     *
+     * baseline_spot is the strike-center of the CURRENT legs (reset by novaquant on every recenter
+     * and rollover), NOT the original entry — so the profit gate measures how far spot has moved
+     * from where the current legs actually sit.
      */
     private void refreshTradeInfo() {
         try (Connection conn = DriverManager.getConnection(
                 "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH)) {
 
-            // ── 1. Live trade: direction + entry price ────────────────────────
+            // ── 1. Live trade: direction + live baseline spot ─────────────────
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
-                         "SELECT direction, entry_spot FROM position " +
+                         "SELECT direction, baseline_spot FROM position " +
                          "WHERE status='LIVE' LIMIT 1")) {
 
                 if (rs.next()) {
-                    String dir   = rs.getString("direction");
-                    double entry = rs.getDouble("entry_spot");
+                    String dir      = rs.getString("direction");
+                    double baseline = rs.getDouble("baseline_spot");
                     cachedDirection  = dir;
-                    cachedEntryPrice = entry;
-                    // Sync in-memory baseline once novaquant updates entry_spot
+                    cachedBaselineSpot = baseline;
+                    // Sync in-memory baseline once novaquant updates baseline_spot
                     if (lastRecenterLtp != null) {
-                        lastRecenterLtp = entry;
+                        lastRecenterLtp = baseline;
                     }
-                    log.debug("Trade cache refreshed: direction={} entryPrice={}", dir, entry);
+                    log.debug("Trade cache refreshed: direction={} baselineSpot={}", dir, baseline);
                 } else {
                     boolean hadTrade = cachedDirection != null;
                     Set<String> evicted = liquidityTrackers.keySet();
                     cachedDirection  = null;
-                    cachedEntryPrice = null;
+                    cachedBaselineSpot = null;
                     lastRecenterLtp  = null;
                     gate1Open        = false;
                     liquidityTrackers = Collections.emptyMap();
@@ -422,8 +432,8 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
                 }
                 liquidityTrackers = Collections.unmodifiableMap(updated);
                 if (isFirst) {
-                    log.info("Live trade | direction={} entry={} | symbols armed: {}",
-                            cachedDirection, cachedEntryPrice, fresh);
+                    log.info("Live trade | direction={} baseline={} | symbols armed: {}",
+                            cachedDirection, cachedBaselineSpot, fresh);
                 } else {
                     log.info("Position symbols updated: {} (replaced: {})", fresh, current.keySet());
                 }
