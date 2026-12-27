@@ -375,7 +375,7 @@ public class LogAggregatorService implements AutoCloseable {
                 "GATEWAY",   m -> "Stopped"),
         p("ATM updated: strike=(\\S+) CE=(\\S+) PE=(\\S+)",
                 "GATEWAY",   m -> "ATM → " + m.group(1) + "  |  " + m.group(2) + " / " + m.group(3)),
-        p("Live trade \\| direction=(\\S+) entry=([\\d.]+) \\| symbols armed: (.+)",
+        p("Live trade \\| direction=(\\S+) baseline=([\\d.]+) \\| symbols armed: (.+)",
                 "RECENTER",  m -> "Live trade — " + m.group(1) + " @ " + m.group(2) + " | armed: " + m.group(3)),
         p("Position symbols updated: (.+) \\(replaced:",
                 "RECENTER",  m -> "Symbols updated: " + m.group(1)),
@@ -418,7 +418,17 @@ public class LogAggregatorService implements AutoCloseable {
         p("Rollover check scheduled for (.+)",
                 "ROLLOVER",  m -> "Check scheduled " + m.group(1)),
         p("Rollover trigger fired.*ltp=([\\d.]+)",
-                "ROLLOVER",  m -> "Trigger fired @ " + m.group(1))
+                "ROLLOVER",  m -> "Trigger fired @ " + m.group(1)),
+        // Heartbeat-derived pipeline health. Every consumer logs the transition; surface only
+        // sqlite-writer's (always running) so one outage is one timeline event, not six.
+        p("\\[sqlite-writer\\] Feed DOWN",
+                "CRITICAL",  m -> "FEED DOWN — no fresh gateway heartbeat"),
+        p("\\[sqlite-writer\\] Feed UP",
+                "SYSTEM",    m -> "Feed up — gateway heartbeat restored"),
+        p("Feed DOWN - Gate 2 suspended",
+                "RECENTER",  m -> "Gate 2 suspended — feed down (silence is not illiquidity)"),
+        p("Feed UP - re-basing staleness clocks",
+                "RECENTER",  m -> "Feed up — staleness clocks re-based")
     );
 
     // ── nqCore patterns ──────────────────────────────────────────────────────

@@ -35,10 +35,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   1. AFL fires longExit at 9:15 → novaquant detects 9:15 AM
  *   2. novaquant calls GET http://localhost:9192/arm-buffer?openPrice=22450
  *   3. This consumer arms: target = round(openPrice × 1.0006 / 0.05) × 0.05
- *   4. On each NIFTY-1 tick:
- *        a. if NIFTY LTP >= target     → fire /api/execute-close immediately (target HIT)
- *        b. if time >= 09:28:59 IST    → fire /api/execute-close (deadline fallback)
+ *   4. Two independent exit paths:
+ *        a. target HIT — on each NIFTY-1 tick: LTP >= target → fire /api/execute-close.
+ *           Genuinely event-driven; stays in onTick().
+ *        b. deadline — onTimer() checks the clock every ~250ms, whether or not ticks
+ *           arrive: at/after 09:28:59 IST it fires /api/execute-close with the LAST-KNOWN
+ *           NIFTY LTP. A quiet feed at 09:29 can no longer delay the mandatory exit.
+ *           If no price has been seen at all yet, it fires on the first one that arrives.
  *   5. novaquant's /api/execute-close closes the trade directly — no 9:15 re-check, no loop.
+ *
+ * Starts from the end of the queue: arming is in-memory, and a replayed backlog must never
+ * supply the "current" price for a trading call.
  *
  * Short exits: never use this — novaquant closes short exits immediately.
  * Only one buffer can be armed at a time (per-day, since there is only one trade).
@@ -55,22 +62,35 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
     // ── In-memory buffer state (set by /arm-buffer, cleared after firing) ─────
     private volatile double     bufferTarget = 0;
     private volatile boolean    bufferArmed  = false;
+    private volatile double     lastNiftyLtp = 0;    // last-known price, for the deadline fire
     private final    AtomicBoolean fired      = new AtomicBoolean(false);
 
     private final HttpServer httpServer;
     private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final String     novaquantUrl;
 
     public OpenBufferConsumer() throws Exception {
-        httpServer = HttpServer.create(
-                new InetSocketAddress(AccelPixConfig.OPEN_BUFFER_PORT), 0);
+        this(AccelPixConfig.OPEN_BUFFER_PORT, AccelPixConfig.NQCORE_URL,
+                System::currentTimeMillis, true);
+    }
+
+    /** For tests: any port (0 = ephemeral), any novaquant URL, any clock, no auto-shutdown. */
+    OpenBufferConsumer(int port, String novaquantUrl,
+                       java.util.function.LongSupplier clock, boolean autoShutdown) throws Exception {
+        super(clock);
+        this.novaquantUrl = novaquantUrl;
+        httpServer = HttpServer.create(new InetSocketAddress(port), 0);
         httpServer.createContext("/arm-buffer", this::handleArmBuffer);
         httpServer.createContext("/disarm-buffer", this::handleDisarmBuffer);
         httpServer.setExecutor(Executors.newSingleThreadExecutor(
                 r -> new Thread(r, "open-buffer-http")));
         httpServer.start();
-        log.info("Open buffer HTTP server started on port {}", AccelPixConfig.OPEN_BUFFER_PORT);
-        scheduleAutoShutdown();
+        log.info("Open buffer HTTP server started on port {}", httpServer.getAddress().getPort());
+        if (autoShutdown) scheduleAutoShutdown();
     }
+
+    /** The actual bound port (tests pass 0 for an ephemeral one). */
+    int httpPort() { return httpServer.getAddress().getPort(); }
 
     private void scheduleAutoShutdown() {
         java.time.ZonedDateTime now        = java.time.ZonedDateTime.now(IST);
@@ -96,32 +116,48 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
 
     // ── AbstractTickConsumer contract ─────────────────────────────────────────
 
-    @Override protected String consumerId() { return "open-buffer"; }
-    @Override protected long   pauseNanos() { return PAUSE_1MS; }
+    @Override protected String  consumerId()   { return "open-buffer"; }
+    @Override protected long    pauseNanos()   { return PAUSE_1MS; }
+    @Override protected boolean startFromEnd() { return true; }  // never trade off a replayed backlog
 
+    /** Event-driven path: target hit. The deadline lives in onTimer(), not here. */
     @Override
     protected void onTick(TickData tick) {
         if (!NIFTY1.equals(tick.symbol)) return;
+
+        double ltp = tick.ltp;
+        lastNiftyLtp = ltp;   // always record — the deadline fires with the last-known price
+
+        if (!bufferArmed || fired.get()) return;
+        if (ltp >= bufferTarget && fired.compareAndSet(false, true)) {
+            bufferArmed = false;
+            log.info("Open buffer: target HIT niftyLtp={} >= target={}. Firing execute-close.",
+                    ltp, bufferTarget);
+            fireExecuteClose(ltp);
+        }
+    }
+
+    /**
+     * Clock-driven path: the 09:28:59 deadline. Runs ~every 250ms whether or not ticks
+     * arrive, so a quiet feed cannot delay the mandatory exit. Fires with the last-known
+     * NIFTY LTP; if none has been seen yet, waits for the first one (novaquant cannot
+     * close against no price).
+     */
+    @Override
+    protected void onTimer(long nowMs) {
         if (!bufferArmed || fired.get()) return;
 
-        double    ltp = tick.ltp;
-        LocalTime now = LocalTime.now(IST);
+        double ltp = lastNiftyLtp;
+        if (ltp <= 0) return;
 
-        boolean targetHit    = ltp >= bufferTarget;
-        boolean deadlineHit  = !now.isBefore(DEADLINE);
+        LocalTime now = java.time.Instant.ofEpochMilli(nowMs).atZone(IST).toLocalTime();
+        if (now.isBefore(DEADLINE)) return;
 
-        if (targetHit || deadlineHit) {
-            if (fired.compareAndSet(false, true)) {
-                bufferArmed = false;
-                if (targetHit) {
-                    log.info("Open buffer: target HIT niftyLtp={} >= target={}. Firing execute-close.",
-                            ltp, bufferTarget);
-                } else {
-                    log.info("Open buffer: deadline {} reached, niftyLtp={}. Firing execute-close at 09:29.",
-                            now, ltp);
-                }
-                fireExecuteClose(ltp);
-            }
+        if (fired.compareAndSet(false, true)) {
+            bufferArmed = false;
+            log.info("Open buffer: deadline {} reached, last-known niftyLtp={}. Firing execute-close.",
+                    now, ltp);
+            fireExecuteClose(ltp);
         }
     }
 
@@ -163,7 +199,7 @@ public class OpenBufferConsumer extends AbstractTickConsumer {
     // ── Outbound HTTP: /api/execute-close ─────────────────────────────────────
 
     private void fireExecuteClose(double niftyLtp) {
-        String url = AccelPixConfig.NQCORE_URL + "/api/execute-close?currentPrice=" + niftyLtp;
+        String url = novaquantUrl + "/api/execute-close?currentPrice=" + niftyLtp;
         try {
             HttpResponse<String> resp = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),

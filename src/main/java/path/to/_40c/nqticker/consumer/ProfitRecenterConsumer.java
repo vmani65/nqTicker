@@ -35,11 +35,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *     Watches CE/PE ticks continuously. Classifies each leg into one of five states.
  *     Fires recenter when ANY leg shows deteriorating liquidity:
  *       SPREAD_WIDE       — spread >= 2% for > 30s continuously
- *       SPREAD_EXPLODING  — spread increased > 1% across last 5 ticks (pre-emptive)
+ *       SPREAD_EXPLODING  — spread increased > 1% within the last 5s (pre-emptive)
  *       LTP_STALE_NO_BOOK — no LTP change > 10s AND bid/ask also stale (true illiquidity)
  *
  *     LTP_STALE_BOOK_PRESENT is a wait state (market repricing) — not a trigger.
  *     It escalates naturally to LTP_STALE_NO_BOOK if the book also dries up.
+ *
+ * Cadence independence — this consumer makes no assumption about how often ticks arrive
+ * (the feed may be a dense 250ms poll or a change-only push feed):
+ *   - onTick() only records observations (prices, book, spread samples). All decisions —
+ *     DB refresh, Gate 1, Gate 2 classification and firing — run in onTimer(), so staleness
+ *     keeps escalating and fires even when an illiquid leg stops ticking entirely.
+ *   - Firing requires isFeedUp(): when the pipeline is down (gateway dead, AccelPix
+ *     unreachable), silence is not illiquidity. On feed recovery every staleness clock is
+ *     re-based to "now", so a reconnect must earn a full stale window before firing.
+ *   - A leg that has never ticked classifies as LIQUID (no data, no conclusions). The
+ *     Phase-6 change-only gateway must therefore emit one snapshot per symbol when it
+ *     starts polling it, so every armed leg gets at least one observation.
+ *   - Starts from the end of the queue: a replayed backlog must never drive trading calls.
  *
  * Other guards:
  *   - Only fires during market hours: 09:15–15:20 IST
@@ -68,13 +81,30 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     private static final double SPREAD_WIDE_PCT              = 2.0;      // % above → wide
     private static final double SPREAD_WIDE_PCT_CLOSE        = 1.5;      // hysteresis — wide resets only below this
     private static final long   SPREAD_WIDE_CONFIRM_MS       = 30_000L;  // wide for this long → fire
-    private static final double SPREAD_EXPLODING_DELTA_PCT   = 1.0;      // % increase across 5 ticks
+    private static final double SPREAD_EXPLODING_DELTA_PCT   = 1.0;      // % increase within the window
+    private static final long   SPREAD_EXPLODING_WINDOW_MS   = 5_000L;   // time window, not tick count
 
     // ── Timings ───────────────────────────────────────────────────────────────
     private static final long REFRESH_INTERVAL_MS = 30_000L;
     private static final long COOLDOWN_MS         = 10 * 60 * 1000L;
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    // ── Injected config (production values in the default constructor) ────────
+    private final String signalsDbPath;
+    private final String novaquantUrl;
+
+    public ProfitRecenterConsumer() {
+        this(AccelPixConfig.SIGNALS_DB_PATH, AccelPixConfig.NQCORE_URL, System::currentTimeMillis);
+    }
+
+    /** For tests: any signals.db, any novaquant URL, any clock. */
+    ProfitRecenterConsumer(String signalsDbPath, String novaquantUrl,
+                           java.util.function.LongSupplier wallClock) {
+        super(wallClock);
+        this.signalsDbPath = signalsDbPath;
+        this.novaquantUrl  = novaquantUrl;
+    }
 
     // ── Cached from signals.db (refreshed every 30s) ─────────────────────────
     private volatile Double cachedBaselineSpot = null;
@@ -105,37 +135,65 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     // ── AbstractTickConsumer contract ─────────────────────────────────────────
 
-    @Override protected String consumerId() { return "profit-recenter"; }
-    @Override protected long   pauseNanos() { return PAUSE_1MS; }
+    @Override protected String  consumerId()   { return "profit-recenter"; }
+    @Override protected long    pauseNanos()   { return PAUSE_1MS; }
+    @Override protected boolean startFromEnd() { return true; }  // never trade off a replayed backlog
 
+    /** Observations only — no decisions here. Decisions run in onTimer(). */
     @Override
     protected void onTick(TickData tick) {
-        long nowMs = System.currentTimeMillis();
-
-        // ── Position symbol branch: update tracker, check Gate 2 ─────────────
         Map<String, LiquidityTracker> trackers = liquidityTrackers;
         if (trackers.containsKey(tick.symbol)) {
-            updateTracker(tick.symbol, tick, nowMs, trackers);
-            if (gate1Open) {
-                checkAndFireIfIlliquid(nowMs);
-            }
+            updateTracker(tick.symbol, tick, tick.timestampMs, trackers);
             return;
         }
 
         if (!NIFTY1.equals(tick.symbol)) return;
 
-        // ── NIFTY-1 branch: update velocity, refresh cache, evaluate Gate 1 ──
         if (tick.ltp != lastNiftyLtp) {
             lastNiftyLtp      = tick.ltp;
-            lastNiftyChangeMs = nowMs;
+            lastNiftyChangeMs = tick.timestampMs;
         }
+    }
 
+    /** All decisions — runs ~every 250ms whether or not any tick arrived. */
+    @Override
+    protected void onTimer(long nowMs) {
         if (nowMs - lastRefreshMs > REFRESH_INTERVAL_MS) {
             refreshTradeInfo();
             lastRefreshMs = nowMs;
         }
 
-        if (cachedBaselineSpot == null || cachedDirection == null) {
+        evaluateGate1(nowMs);
+        if (gate1Open) {
+            checkAndFireIfIlliquid(nowMs);
+        }
+    }
+
+    /**
+     * On feed recovery, re-base every staleness clock to "now": the outage gap carries no
+     * information, and a reconnect must earn a full stale window before it may fire.
+     * Spread-velocity samples from before the outage are discarded for the same reason.
+     */
+    @Override
+    protected void onFeedStatus(boolean up, long nowMs) {
+        if (!up) {
+            log.warn("Feed DOWN - Gate 2 suspended (silence is not illiquidity)");
+            return;
+        }
+        log.info("Feed UP - re-basing staleness clocks");
+        for (LiquidityTracker t : liquidityTrackers.values()) {
+            if (t.lastLtpChangeMs    != 0) t.lastLtpChangeMs    = nowMs;
+            if (t.lastBidAskChangeMs != 0) t.lastBidAskChangeMs = nowMs;
+            if (t.spreadWideMs       != 0) t.spreadWideMs       = nowMs;  // restart confirmation
+            t.clearSpreadHistory();
+        }
+        if (lastNiftyChangeMs != 0) lastNiftyChangeMs = nowMs;
+    }
+
+    /** Gate 1: profit vs baseline, with open/close hysteresis. Uses the last-known NIFTY LTP. */
+    private void evaluateGate1(long nowMs) {
+        if (cachedBaselineSpot == null || cachedDirection == null || lastNiftyLtp <= 0) {
             gate1Open = false;
             return;
         }
@@ -144,8 +202,8 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
         // new baseline is effective immediately after firing, before DB refresh)
         double baseline = lastRecenterLtp != null ? lastRecenterLtp : cachedBaselineSpot;
         double profit   = "LONG".equals(cachedDirection)
-                ? tick.ltp - baseline
-                : baseline - tick.ltp;
+                ? lastNiftyLtp - baseline
+                : baseline - lastNiftyLtp;
 
         boolean wasOpen = gate1Open;
         if (!wasOpen && profit > RECENTER_THRESHOLD) {
@@ -187,12 +245,11 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
             t.lastBidAskChangeMs = nowMs;
         }
 
-        // Rolling spread history (5-tick window for velocity detection)
+        // Rolling timestamped spread samples (time-window velocity detection — a tick
+        // count would mean nothing on a sparse feed)
         double spread    = tick.ask - tick.bid;
         double spreadPct = tick.ltp > 0 ? (spread / tick.ltp) * 100.0 : 0.0;
-        t.spreadHistory[t.spreadIdx % 5] = spreadPct;
-        t.spreadIdx++;
-        if (t.spreadCount < 5) t.spreadCount++;
+        t.recordSpread(nowMs, spreadPct);
 
         // SPREAD_WIDE timer: start at >= 2%, reset only below 1.5% (hysteresis prevents chatter)
         if (spreadPct >= SPREAD_WIDE_PCT) {
@@ -219,13 +276,9 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     private LiquidityState classifyLiquidity(LiquidityTracker t, long nowMs) {
         if (t.lastLtpChangeMs == 0) return LiquidityState.LIQUID;  // no data yet
 
-        // SPREAD_EXPLODING: spread increased > 1% across last 5 ticks
-        if (t.spreadCount >= 5) {
-            double oldest = t.spreadHistory[t.spreadIdx % 5];
-            double newest = t.spreadHistory[(t.spreadIdx - 1 + 5) % 5];
-            if (newest - oldest > SPREAD_EXPLODING_DELTA_PCT) {
-                return LiquidityState.SPREAD_EXPLODING;
-            }
+        // SPREAD_EXPLODING: spread increased > 1% within the last SPREAD_EXPLODING_WINDOW_MS
+        if (t.spreadRoseBy(SPREAD_EXPLODING_DELTA_PCT, nowMs - SPREAD_EXPLODING_WINDOW_MS)) {
+            return LiquidityState.SPREAD_EXPLODING;
         }
 
         long ltpAgeMs      = nowMs - t.lastLtpChangeMs;
@@ -260,13 +313,18 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     /**
      * Checks every live leg. If ANY leg is in a trigger state, fires recenter.
-     * Called on CE/PE ticks when Gate 1 is open.
+     * Called from onTimer() while Gate 1 is open — never from onTick(), so an illiquid
+     * leg that stops ticking entirely still escalates and fires.
      *
      * The system property nqticker.test.bypassTimeGuards (default false → prod behaviour unchanged)
      * skips the market-hours/open-settle/rollover-block windows so an isolated integration run can
      * fire outside 09:15–15:20 IST. Never set in production.
      */
     private void checkAndFireIfIlliquid(long nowMs) {
+        // Feed down = OUR pipeline is broken; silence carries no liquidity information.
+        // onFeedStatus(true) re-bases every staleness clock before this can run again.
+        if (!isFeedUp()) return;
+
         if (nowMs - lastRecenterMs < COOLDOWN_MS) return;
         if (recenterInFlight.get()) return;
 
@@ -351,7 +409,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
 
     private boolean isTradeStillLive() {
         try (Connection conn = DriverManager.getConnection(
-                "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
+                "jdbc:sqlite:" + signalsDbPath);
              Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
                      "SELECT COUNT(*) FROM position WHERE status='LIVE'")) {
@@ -376,7 +434,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
      */
     private void refreshTradeInfo() {
         try (Connection conn = DriverManager.getConnection(
-                "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH)) {
+                "jdbc:sqlite:" + signalsDbPath)) {
 
             // ── 1. Live trade: direction + live baseline spot ─────────────────
             try (Statement st = conn.createStatement();
@@ -445,7 +503,7 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     }
 
     private boolean callRealizeProfits(double niftyLtp) {
-        String url = AccelPixConfig.NQCORE_URL + "/api/realize-profits?currentPrice=" + niftyLtp;
+        String url = novaquantUrl + "/api/realize-profits?currentPrice=" + niftyLtp;
         try {
             HttpResponse<String> response = httpClient.send(
                     HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),
@@ -469,19 +527,55 @@ public class ProfitRecenterConsumer extends AbstractTickConsumer {
     }
 
     private static class LiquidityTracker {
+        /** Ring size for spread samples: 64 ≈ 16s of a dense 250ms feed, ample for a 5s window. */
+        private static final int SPREAD_RING = 64;
+
         double lastLtpValue      = -1;
         long   lastLtpChangeMs   = 0;
         double lastBid           = 0;
         double lastAsk           = 0;
         long   lastBidAskChangeMs = 0;
 
-        // Rolling 5-tick spread history for velocity (SPREAD_EXPLODING detection)
-        double[] spreadHistory = new double[5];
-        int      spreadIdx     = 0;
-        int      spreadCount   = 0;
+        // Rolling timestamped spread samples for velocity (SPREAD_EXPLODING detection)
+        private final long[]   spreadTs  = new long[SPREAD_RING];
+        private final double[] spreadPct = new double[SPREAD_RING];
+        private int spreadIdx = 0;   // next write slot (monotonic, wraps via %)
 
         // SPREAD_WIDE confirmation timer: 0 = not wide; non-zero = when it went wide
         long spreadWideMs = 0;
+
+        void recordSpread(long tsMs, double pct) {
+            int slot = spreadIdx % SPREAD_RING;
+            spreadTs[slot]  = tsMs;
+            spreadPct[slot] = pct;
+            spreadIdx++;
+        }
+
+        /**
+         * True when the newest sample's spread exceeds the earliest sample inside the
+         * window (ts >= sinceMs) by more than deltaPct. Needs two distinct samples.
+         */
+        boolean spreadRoseBy(double deltaPct, long sinceMs) {
+            if (spreadIdx == 0) return false;
+            int newestSlot = (spreadIdx - 1) % SPREAD_RING;
+
+            long   earliestTs  = Long.MAX_VALUE;
+            double earliestPct = 0;
+            int n = Math.min(spreadIdx, SPREAD_RING);
+            for (int i = 0; i < n; i++) {
+                if (spreadTs[i] >= sinceMs && spreadTs[i] < earliestTs) {
+                    earliestTs  = spreadTs[i];
+                    earliestPct = spreadPct[i];
+                }
+            }
+            if (earliestTs == Long.MAX_VALUE || earliestTs >= spreadTs[newestSlot]) return false;
+            return spreadPct[newestSlot] - earliestPct > deltaPct;
+        }
+
+        void clearSpreadHistory() {
+            java.util.Arrays.fill(spreadTs, 0L);
+            spreadIdx = 0;
+        }
     }
 
     // ── Entry point ───────────────────────────────────────────────────────────

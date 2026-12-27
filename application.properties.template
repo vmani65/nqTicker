@@ -9,6 +9,14 @@ accelpix.symbols=NIFTY-1
 accelpix.poll.interval.ms=250
 accelpix.http.timeout.ms=2000
 
+# Change-only publishing (push-feed dress rehearsal): write a tick to Chronicle only when
+# its payload changed. Heartbeats keep flowing either way. Consumers are cadence-agnostic.
+gateway.dedup.enabled=false
+
+# Feed transport: poll (REST /quote every poll-interval) or push (AccelPix SignalR stream;
+# events only, always deduped; REST still used for option master data).
+gateway.feed.mode=poll
+
 # SQLite output — path to the database file written by SqliteTickWriter
 sqlite.db.path=C:/novaquant/data/sqlite/nifty_ticks.db
 

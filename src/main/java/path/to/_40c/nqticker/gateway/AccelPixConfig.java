@@ -19,13 +19,13 @@ public final class AccelPixConfig {
 
     private static Properties load() {
         Properties p = new Properties();
-        // Load bundled defaults from jar
-        try (InputStream is = AccelPixConfig.class.getClassLoader()
-                .getResourceAsStream("application.properties")) {
-            if (is == null) throw new RuntimeException("application.properties not found on classpath");
+        // Load bundled defaults from jar. application.properties is gitignored, so a fresh
+        // checkout (CI, tests) only has the committed template — fall back to it; its values
+        // are safe defaults and the API key placeholder only matters to the gateway process.
+        try (InputStream is = openBundled()) {
             p.load(is);
         } catch (IOException e) {
-            throw new RuntimeException("Failed to load application.properties", e);
+            throw new RuntimeException("Failed to load bundled application.properties", e);
         }
         // Override with external application.properties next to the jar, if present
         File external = new File("application.properties");
@@ -37,6 +37,15 @@ public final class AccelPixConfig {
             }
         }
         return p;
+    }
+
+    private static InputStream openBundled() {
+        ClassLoader cl = AccelPixConfig.class.getClassLoader();
+        InputStream is = cl.getResourceAsStream("application.properties");
+        if (is == null) is = cl.getResourceAsStream("application.properties.template");
+        if (is == null) throw new RuntimeException(
+                "neither application.properties nor application.properties.template found on classpath");
+        return is;
     }
 
     // ── AccelPix credentials ──────────────────────────────────────────────────
@@ -56,6 +65,26 @@ public final class AccelPixConfig {
 
     public static final long HTTP_TIMEOUT_MS =
             Long.parseLong(PROPS.getProperty("accelpix.http.timeout.ms", "2000"));
+
+    /**
+     * Change-only publishing: when true the gateway writes a tick to Chronicle only when its
+     * payload differs from the last published one for that symbol (heartbeats keep flowing).
+     * This is the push-feed dress rehearsal — consumers must be cadence-agnostic (they are,
+     * since Phases 1-5). Default false: every poll result is written, as always.
+     * Push mode dedups always, regardless of this flag.
+     */
+    public static final boolean GATEWAY_DEDUP_ENABLED =
+            Boolean.parseBoolean(PROPS.getProperty("gateway.dedup.enabled", "false"));
+
+    /**
+     * Feed transport: "poll" (REST /quote every poll-interval, the default) or "push"
+     * (AccelPix SignalR stream — trades, best bid/ask and refs arrive as events; the REST
+     * client is still used for option master data). Consumers see the same queue either way.
+     */
+    public static final String FEED_MODE =
+            PROPS.getProperty("gateway.feed.mode", "poll").trim().toLowerCase();
+
+    public static final boolean PUSH_MODE = FEED_MODE.equals("push");
 
     // ── SQLite output ─────────────────────────────────────────────────────────
     public static final String SQLITE_DB_PATH =

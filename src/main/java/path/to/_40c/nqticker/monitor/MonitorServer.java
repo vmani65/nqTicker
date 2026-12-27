@@ -25,10 +25,18 @@ import java.util.concurrent.atomic.AtomicReference;
  * Embedded HTTP monitoring dashboard at http://localhost:{@link AccelPixConfig#MONITOR_PORT}
  *
  * Three-column layout: NIFTY-1 | ATM CE | ATM PE — each with live price + own tick table.
+ *
+ * The LIVE/DISCONNECTED badge reports pipeline health as the host consumer sees it from the
+ * gateway's heartbeats — NOT the age of the last data tick. On a change-only feed a quiet
+ * market produces no ticks, and that must not read as "disconnected"; conversely a dead
+ * gateway must read as down even while old ticks are still being replayed.
  */
 public class MonitorServer implements AutoCloseable {
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
+
+    /** Feed-pipeline health, supplied by the hosting consumer (heartbeat-derived). */
+    private final java.util.function.BooleanSupplier feedUp;
 
     // Written by SqliteTickWriter on every tick
     private volatile long   lastTickMs = 0;
@@ -70,7 +78,8 @@ public class MonitorServer implements AutoCloseable {
                 return t;
             });
 
-    public MonitorServer() throws Exception {
+    public MonitorServer(java.util.function.BooleanSupplier feedUp) throws Exception {
+        this.feedUp = feedUp;
         db = DriverManager.getConnection("jdbc:sqlite:" + AccelPixConfig.SQLITE_DB_PATH);
         try (Statement st = db.createStatement()) {
             st.execute("PRAGMA journal_mode=WAL");
@@ -183,7 +192,9 @@ public class MonitorServer implements AutoCloseable {
             long    minTs      = sameDay ? todayMinTs      : 0;
             long    maxTs      = sameDay ? todayMaxTs      : 0;
 
-            boolean streaming = lastTickMs > now - 3000;
+            // Heartbeat-derived pipeline health — never inferred from data-tick age
+            // (a quiet market is not a disconnect, and a replayed backlog is not "live").
+            boolean streaming = feedUp.getAsBoolean();
             boolean dbOk, dbPartial;
             String  dbDetail;
 

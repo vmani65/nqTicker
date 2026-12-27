@@ -151,7 +151,7 @@ public final class AbFeedHarness {
             System.out.println("seeded " + rows + " history ticks into " + db);
 
             for (int i = 0; i < backlog; i++) {
-                append(appender, SYM, 11111.0, i + 1, 1);
+                append(appender, SYM, clock.getAsLong(), 11111.0, i + 1, 1);
                 if (log != null) log.println("backlog," + clock.getAsLong() + ",11111.0," + (i + 1) + ",1");
             }
 
@@ -168,8 +168,8 @@ public final class AbFeedHarness {
             while (System.currentTimeMillis() < end) {
                 long ms = clock.getAsLong();
                 step(ms);
-                append(appender, SYM, ltp, cum, oi);
-                append(appender, OTHER, 142.35, optionCum += 75, 500_000);
+                append(appender, SYM, ms, ltp, cum, oi);
+                append(appender, OTHER, ms, 142.35, optionCum += 75, 500_000);
                 if (log != null) {
                     log.println("live," + ms + "," + ltp + "," + cum + "," + oi);
                     log.flush();
@@ -205,7 +205,7 @@ public final class AbFeedHarness {
     }
 
     /** One tick in the gateway's wire format (AccelPixGatewayService.writeToQueue). */
-    private static void append(ExcerptAppender appender, String sym, double ltp, long cum, long oi) {
+    private static void append(ExcerptAppender appender, String sym, long ms, double ltp, long cum, long oi) {
         try (DocumentContext dc = appender.writingDocument()) {
             dc.wire()
               .write("ts") .int64(System.nanoTime())
@@ -218,7 +218,8 @@ public final class AbFeedHarness {
               .write("bid").float64(ltp - 0.05)
               .write("ask").float64(ltp + 0.05)
               .write("vol").int64(cum)
-              .write("oi") .int64(oi);
+              .write("oi") .int64(oi)
+              .write("tsm").int64(ms);
         }
     }
 }

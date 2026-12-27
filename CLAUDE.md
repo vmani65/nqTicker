@@ -49,6 +49,8 @@ accelpix.api.key=<your key>
 accelpix.symbols=NIFTY-1          # comma-separated, max 20 on the plan
 accelpix.poll.interval.ms=250
 accelpix.http.timeout.ms=2000
+gateway.dedup.enabled=false       # true = change-only publishing (push-feed rehearsal)
+gateway.feed.mode=poll            # poll = REST every 250ms | push = AccelPix SignalR stream
 
 # SQLite (written by SqliteTickWriter; read by several consumers)
 sqlite.db.path=D:/Softwares/sqlite/nifty_ticks.db
@@ -118,6 +120,9 @@ AccelPix uses non-standard field names. Actual mapping confirmed from live API:
 - On Linux production, point `QUEUE_PATH` to `/dev/shm/novaquant/ticks` (RAM-backed tmpfs) for lowest latency.
 - Consumer cursor position is persisted by `consumerId()`. Restart-safe — no ticks lost.
 - On every tick `onTick()` is called with a **reused** `TickData` instance — do not hold references across calls.
+- **No cadence assumptions**: consumers must work whether ticks arrive every 250ms or sparsely (the gateway may become change-only/push-fed). Time-based logic (deadlines, staleness) goes in `onTimer(nowMs)` (fires ~every 250ms regardless of data), never in `onTick()`.
+- **Heartbeats**: the gateway writes a `__HB__` record (~1/s; `ltp`=1 upstream OK, 0 failing, `tsm`=wall ms). The base class consumes them — they never reach `onTick()` — and derives feed health: `onFeedStatus(up, nowMs)` fires on transitions, `isFeedUp()` reads current state. Feed down = pipeline broken, **not** market quiet; while down, silence carries no information (don't treat quiet symbols as stale/illiquid).
+- **Timestamps**: queue field `ts` is `System.nanoTime()` (interval math only). `tsm` (written last, for old-record compatibility) is gateway wall-clock epoch-ms → `TickData.timestampMs`; on pre-`tsm` records the base class falls back to consume-time. Use `timestampMs`, don't stamp `currentTimeMillis()` in consumers.
 
 ## Gateway details (`AccelPixGatewayService`)
 
@@ -129,6 +134,17 @@ AccelPix uses non-standard field names. Actual mapping confirmed from live API:
 - ATM strike is recomputed on every NIFTY-1 tick; new CE/PE added to the poll set the moment strike changes.
 - Live position symbols refreshed every 30 seconds from signals.db.
 - Logs appear at DEBUG (muted by default) to avoid per-tick noise.
+- **Change-only publishing** (`gateway.dedup.enabled=true`): a tick is written to Chronicle only when its payload differs from the last published one for that symbol (`TickDeduper`). A symbol's first quote always publishes (snapshot — `ProfitRecenterConsumer` relies on every armed leg getting at least one observation), dropped-then-re-added symbols snapshot afresh, heartbeats keep flowing, and the ATM check still runs on every NIFTY quote. Stats logged once a minute ("Dedup: published X, suppressed Y"). This emits the exact shape a future push feed would — the dress rehearsal before swapping the transport to the AccelPix websocket.
+
+### Push feed (`gateway.feed.mode=push`)
+
+AccelPix's SignalR stream (`wss://{host}/api/fda/apidata/stream?api_token=...`, protocol confirmed from their pix-apidata client) replaces REST polling; consumers see the identical queue contract.
+
+- `PushFeedClient` — transport only: connects (skip-negotiate, websocket), reconnects forever with 2s→30s backoff, resubscribes the full symbol set after every (re)connect (the server answers with `_t`/`_b`/`_r` snapshots, then streams `t` trades, `b` best bid/ask, `f` ref updates via `SubscribeAll`/`UnsubscribeAll`). Events are handed off on the SignalR thread into a bounded queue.
+- `PushStateMerger` — folds partial events into one full per-symbol snapshot (trade → ltp/vol/oi, best → bid/ask, refs → OHLC enrich-only). Trades and best updates publish; a best before the first trade is held until an LTP exists.
+- The writer thread (`accelpix-push-writer`) drains the queue and writes — **one-writer rule unchanged**. Push mode always dedups (resubscription snapshots that changed nothing are suppressed). ATM resolution and the 30s position-symbol refresh work exactly as in poll mode; symbol-set changes also drive stream subscribe/unsubscribe.
+- Heartbeat `upstream` = SignalR connection state. Feed `time` values (seconds since 1980, zone-naive) are ignored; `tsm` is stamped at arrival, like poll time was.
+- Not yet implemented: `TicksHistory` backlog recovery after reconnect — a gap during an outage is absent from the queue/SQLite (consumers re-base on feed recovery; ab-feed replay bars have a hole). REST poll mode remains the fallback via one config flip.
 
 ## ProfitRecenterConsumer — two-gate liquidity sentinel
 
@@ -174,9 +190,9 @@ Backtest-validated: buffering long exits for ~14 minutes (or until a 0.06% upsid
 1. AFL fires longExit at 9:15 → novaquant detects the 9:15 timestamp.
 2. novaquant calls `GET http://localhost:9192/arm-buffer?openPrice={open}`.
 3. Consumer arms: `target = round(openPrice × 1.0006 / 0.05) × 0.05`.
-4. On every NIFTY-1 tick:
-   - If `ltp >= target` → fire `/api/execute-close` (target hit)
-   - If time `>= 09:28:59 IST` → fire `/api/execute-close` (deadline fallback)
+4. Two independent exit paths:
+   - Target hit (event-driven, in `onTick`): NIFTY-1 `ltp >= target` → fire `/api/execute-close`
+   - Deadline (clock-driven, in `onTimer`): at/after 09:28:59 IST → fire `/api/execute-close` with the **last-known** NIFTY LTP, no tick needed. If no price has been seen yet, fires on the first one that arrives.
 5. novaquant's `/api/execute-close` closes the trade directly.
 
 Short exits are never buffered — novaquant closes them immediately without involving this consumer.
@@ -248,7 +264,7 @@ Tests: `mvn test` covers bar building, replay and the protocol. `AbFeedHarness` 
 
 ## MonitorServer — live tick dashboard
 
-Embedded inside `SqliteTickWriter` (port 9191). Three-column layout: NIFTY-1 | ATM CE | ATM PE. Each column shows live LTP, volume, OI, and the last 50 ticks. Status badges for streaming health and DB coverage for today.
+Embedded inside `SqliteTickWriter` (port 9191). Three-column layout: NIFTY-1 | ATM CE | ATM PE. Each column shows live LTP, volume, OI, and the last 50 ticks. Status badges for streaming health and DB coverage for today. The LIVE/DISCONNECTED badge reports **heartbeat-derived pipeline health** (`isFeedUp()` from the hosting consumer), never the age of the last data tick — a quiet market is not a disconnect. Feed UP/DOWN transitions also appear on the LogAggregator timeline (CRITICAL/SYSTEM, surfaced once via sqlite-writer's log line).
 
 ## Integration points with novaquant
 

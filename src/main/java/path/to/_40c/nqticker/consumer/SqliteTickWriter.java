@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit;
  *
  * Schema:
  *   sym   TEXT     — symbol (NIFTY-1, NIFTY26413xxxCE, etc.)
- *   ts_ms INTEGER  — UTC epoch-ms; query as IST: datetime(ts_ms/1000,'unixepoch','+05:30')
+ *   ts_ms INTEGER  — UTC epoch-ms, stamped by the gateway at poll time (tsm field);
+ *                    query as IST: datetime(ts_ms/1000,'unixepoch','+05:30')
  *   ltp   REAL
  *   vol   INTEGER
  *   oi    INTEGER
@@ -70,7 +71,8 @@ public class SqliteTickWriter extends AbstractTickConsumer {
         insert = conn.prepareStatement(
                 "INSERT INTO nifty_ticks(sym,ts_ms,ltp,vol,oi) VALUES(?,?,?,?,?)");
 
-        monitor = new MonitorServer();
+        // The dashboard's LIVE badge reports heartbeat-derived pipeline health, not tick age.
+        monitor = new MonitorServer(this::isFeedUp);
         sqlWriter.submit(this::writeLoop);
     }
 
@@ -79,7 +81,10 @@ public class SqliteTickWriter extends AbstractTickConsumer {
 
     @Override
     protected void onTick(TickData tick) {
-        long tsMs = System.currentTimeMillis();
+        // Gateway poll-time wall clock (Phase 1 tsm field); the base class falls back to
+        // consume time for records written before the field existed. Using the gateway's
+        // stamp keeps DB rows correct even when a backlog is consumed late.
+        long tsMs = tick.timestampMs;
         monitor.onTick(tsMs, tick.symbol, tick.ltp, tick.volume, tick.oi);
         writeQueue.offer(new TickSnapshot(tick.symbol, tsMs, tick.ltp, tick.volume, tick.oi));
     }

@@ -6,7 +6,10 @@ package path.to._40c.nqTicker.model;
  */
 public final class TickData {
 
-    public long   timestampNanos; // System.nanoTime() at poll time
+    public long   timestampNanos; // System.nanoTime() at poll time — interval math only, not wall clock
+    public long   timestampMs;    // wall clock (epoch-ms) at poll time, stamped by the gateway;
+                                  // on records written before this field existed, the consumer's
+                                  // own clock at read time
     public String symbol;         // e.g. "NIFTY-1"
     public double ltp;            // last traded price
     public double open;
@@ -20,6 +23,7 @@ public final class TickData {
 
     public void reset() {
         timestampNanos = 0;
+        timestampMs = 0;
         symbol = null;
         ltp = 0; open = 0; high = 0; low = 0; close = 0;
         bid = 0; ask = 0;

@@ -20,18 +20,19 @@ import java.util.function.LongSupplier;
  * protocol and {@link TickStore} for the replay.
  *
  * Two things differ from the other consumers:
- *   - The queue's ts field is System.nanoTime(), not wall clock, so each tick is stamped with
- *     the wall clock when it is consumed, as SqliteTickWriter does.
- *   - It starts from the end of the queue. Resuming from the saved cursor would stamp the
- *     backlog "now" and send old prices as live ticks. What was missed while this process
- *     was down is replayed from the database instead.
+ *   - Live ticks carry the gateway's poll-time wall clock (the queue's tsm field, surfaced
+ *     as TickData.timestampMs); on records written before that field existed the base class
+ *     falls back to this consumer's clock at consume time. Using the gateway's stamp keeps
+ *     the plugin's live bars and the database replay bars on the same timeline.
+ *   - It starts from the end of the queue. Resuming from the saved cursor would send old
+ *     prices as live ticks. What was missed while this process was down is replayed from
+ *     the database instead.
  */
 public class AmiBrokerFeedConsumer extends AbstractTickConsumer {
 
     private static final Logger log = LoggerFactory.getLogger(AmiBrokerFeedConsumer.class);
 
     private final FeedServer server;
-    private final LongSupplier clock;
 
     public AmiBrokerFeedConsumer() throws IOException {
         this(AccelPixConfig.AB_FEED_PORT, new TickStore(AccelPixConfig.SQLITE_DB_PATH),
@@ -40,7 +41,7 @@ public class AmiBrokerFeedConsumer extends AbstractTickConsumer {
 
     /** For tests: any port, any bar source, any clock. */
     public AmiBrokerFeedConsumer(int port, BarSource bars, LongSupplier clock) throws IOException {
-        this.clock = clock;
+        super(clock);   // the same clock drives old-format timestamp fallbacks in the base class
         this.server = new FeedServer(port, bars, clock);
         try {
             server.start();
@@ -57,7 +58,7 @@ public class AmiBrokerFeedConsumer extends AbstractTickConsumer {
     @Override
     protected void onTick(TickData tick) {
         // Copy out of the reused TickData; the server queues it and returns without blocking.
-        server.publish(new FeedTick(tick.symbol, clock.getAsLong(), tick.ltp, tick.volume, tick.oi));
+        server.publish(new FeedTick(tick.symbol, tick.timestampMs, tick.ltp, tick.volume, tick.oi));
     }
 
     @Override
