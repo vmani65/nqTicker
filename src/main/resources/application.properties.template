@@ -18,6 +18,9 @@ monitor.port=9191
 # Open buffer consumer port — nqCore calls /arm-buffer here at 9:15 AM long exits
 open.buffer.port=9192
 
+# AmiBroker feed consumer port (127.0.0.1 only) - the AmiBroker data plugin connects here
+ab.feed.port=9193
+
 # nqCore service URL — rollover trigger, recenter, and execute-close are fired here
 nqcore.url=http://localhost:8080
 

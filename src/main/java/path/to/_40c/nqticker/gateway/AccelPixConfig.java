@@ -69,6 +69,10 @@ public final class AccelPixConfig {
     public static final int OPEN_BUFFER_PORT =
             Integer.parseInt(PROPS.getProperty("open.buffer.port", "9192"));
 
+    // ── AmiBroker feed consumer TCP port (127.0.0.1 only) ──────────────────────
+    public static final int AB_FEED_PORT =
+            Integer.parseInt(PROPS.getProperty("ab.feed.port", "9193"));
+
     // ── nqCore integration ────────────────────────────────────────────────────
     public static final String NQCORE_URL =
             PROPS.getProperty("nqcore.url", "http://localhost:8080");
@@ -91,12 +95,22 @@ public final class AccelPixConfig {
                     "C:/novaquant/amibroker-automator/logs");
 
     // ── Chronicle Queue ───────────────────────────────────────────────────────
-    // Linux production: /dev/shm/nqcore/ticks  (RAM-backed tmpfs)
-    // Windows:          C:/novaquant/data/ticks
-    public static final String QUEUE_PATH =
-            System.getProperty("os.name").toLowerCase().contains("win")
-                    ? "C:/novaquant/data/ticks"
-                    : "/dev/shm/nqcore/ticks";
+    public static final String QUEUE_PATH = resolveQueuePath();
+
+    /**
+     * Resolves the Chronicle queue path. Override order: -Dqueue.path > queue.path property > OS
+     * default (Linux /dev/shm/nqcore/ticks RAM-backed tmpfs, Windows C:/novaquant/data/ticks). The
+     * override lets an isolated test run point at its own queue without touching the production tick
+     * stream; prod sets nothing and keeps the OS default.
+     */
+    private static String resolveQueuePath() {
+        String osDefault = System.getProperty("os.name").toLowerCase().contains("win")
+                ? "C:/novaquant/data/ticks"
+                : "/dev/shm/nqcore/ticks";
+        String sysProp = System.getProperty("queue.path");
+        if (sysProp != null && !sysProp.isBlank()) return sysProp;
+        return PROPS.getProperty("queue.path", osDefault);
+    }
 
     private AccelPixConfig() {}
 }

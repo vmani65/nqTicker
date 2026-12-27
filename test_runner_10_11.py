@@ -113,7 +113,7 @@ live10      = next((t for t in tt10 if t.get('status') == 'LIVE'), None)
 all_w10     = [w for t in tt10 for w in t.get('legs', [])]
 closed10    = [w for w in all_w10 if w.get('status') == 'CLOSED']
 live_legs10 = [w for w in all_w10 if w.get('status') == 'LIVE']
-realized10  = live10.get('realizedPoints', 0) if live10 else 0
+realized10  = live10.get('bankedPoints', 0) if live10 else 0
 
 check('10.1a', live10 is not None,
       'SHORT 1st recenter: trade stays LIVE')
@@ -124,19 +124,19 @@ check('10.1c', len(live_legs10) >= 2,
       'SHORT 1st recenter: new legs opened',
       str(len(live_legs10)) + ' live legs')
 check('10.1d', realized10 != 0,
-      'SHORT 1st recenter: realizedPoints non-zero',
-      'realizedPoints=' + str(realized10))
+      'SHORT 1st recenter: bankedPoints non-zero',
+      'bankedPoints=' + str(realized10))
 
-# Second SHORT recenter — realizedPoints must grow additively
+# Second SHORT recenter — bankedPoints must grow additively
 rp10_before = realized10
 _, _ = api('/api/realize-profits?currentPrice=20800')
 wait(7)
 
 tt10b  = trades()
 live10b = next((t for t in tt10b if t.get('status') == 'LIVE'), None)
-rp10_after = live10b.get('realizedPoints', 0) if live10b else 0
+rp10_after = live10b.get('bankedPoints', 0) if live10b else 0
 check('10.2', rp10_after > rp10_before,
-      'SHORT 2nd recenter: realizedPoints accumulates additively',
+      'SHORT 2nd recenter: bankedPoints accumulates additively',
       str(rp10_before) + ' -> ' + str(rp10_after))
 
 # Final SHORT exit after two recenters
@@ -147,7 +147,7 @@ t10_final = trade_by_strategy('G10_SHORT')
 check('10.3', t10_final is not None and t10_final.get('status') == 'CLOSED',
       'SHORT final exit after 2 recenters: trade CLOSED',
       'pts=' + str(t10_final.get('pointsPnl') if t10_final else None)
-      + ' realized=' + str(t10_final.get('realizedPoints') if t10_final else None))
+      + ' realized=' + str(t10_final.get('bankedPoints') if t10_final else None))
 
 # ── 10.B: Gate 1 guard — no auto-fire when profit < 500 ──────────────────
 #
@@ -156,7 +156,7 @@ check('10.3', t10_final is not None and t10_final.get('status') == 'CLOSED',
 # which is far below the 500pt Gate 1 threshold.  Gate 1 stays closed → consumer
 # must NOT call realize-profits automatically.
 #
-# We wait 36 s (> one full 30 s DB-refresh cycle) then confirm realizedPoints = 0.
+# We wait 36 s (> one full 30 s DB-refresh cycle) then confirm bankedPoints = 0.
 #
 purge_and_reset()
 
@@ -172,11 +172,11 @@ print('[WAIT] 36 s — waiting for consumer DB refresh + NIFTY tick evaluation..
 wait(36)
 
 t10_g1b = trade_by_strategy('G10_G1GUARD')
-rp_guard = t10_g1b.get('realizedPoints', 0) if t10_g1b else None
+rp_guard = t10_g1b.get('bankedPoints', 0) if t10_g1b else None
 is_still_live = t10_g1b is not None and t10_g1b.get('status') == 'LIVE'
 check('10.4b', is_still_live and not rp_guard,
-      'Gate 1 guard: no auto-recenter fired — realizedPoints=0 after 36 s',
-      'realizedPoints=' + str(rp_guard)
+      'Gate 1 guard: no auto-recenter fired — bankedPoints=0 after 36 s',
+      'bankedPoints=' + str(rp_guard)
       + ' status=' + str(t10_g1b.get('status') if t10_g1b else None))
 
 # Close the guard trade (mid-day exit, no buffer)
@@ -279,7 +279,7 @@ else:
 # Mirrors the real daily flow: AFL entry, NIFTY moves 600+ pts, consumer fires
 # first recenter, NIFTY moves another 700 pts, consumer fires second recenter,
 # AFL signals longExit, novaquant closes.
-# Verify accumulated realizedPoints persists on the final CLOSED record.
+# Verify accumulated bankedPoints persists on the final CLOSED record.
 #
 purge_and_reset()
 
@@ -290,29 +290,29 @@ _, _ = api('/api/realize-profits?currentPrice=22600')
 wait(7)
 tt11_2a = trades()
 live11_2a = next((t for t in tt11_2a if t.get('status') == 'LIVE'), None)
-rp11_1 = live11_2a.get('realizedPoints', 0) if live11_2a else 0
+rp11_1 = live11_2a.get('bankedPoints', 0) if live11_2a else 0
 
 _, _ = api('/api/realize-profits?currentPrice=23300')
 wait(7)
 tt11_2b = trades()
 live11_2b = next((t for t in tt11_2b if t.get('status') == 'LIVE'), None)
-rp11_2 = live11_2b.get('realizedPoints', 0) if live11_2b else 0
+rp11_2 = live11_2b.get('bankedPoints', 0) if live11_2b else 0
 
 check('11.2a', rp11_2 > rp11_1 > 0,
-      'E2E full LONG: realizedPoints accumulate across 2 recenters',
+      'E2E full LONG: bankedPoints accumulate across 2 recenters',
       'after-1st=' + str(rp11_1) + ' after-2nd=' + str(rp11_2))
 
 signal('longExit', 'CE', 23800, 'G11_FULL', '14:00:00')
 wait(6)
 t11_full = trade_by_strategy('G11_FULL')
 pts11   = t11_full.get('pointsPnl', None) if t11_full else None
-rp11_f  = t11_full.get('realizedPoints', None) if t11_full else None
+rp11_f  = t11_full.get('bankedPoints', None) if t11_full else None
 check('11.2b', t11_full is not None and t11_full.get('status') == 'CLOSED',
       'E2E full LONG: trade CLOSED after 2 recenters + longExit',
       'pointsByTrade=' + str(pts11))
 check('11.2c', rp11_f is not None and rp11_f > 0,
-      'E2E full LONG: realizedPoints persists on final CLOSED record',
-      'realizedPoints=' + str(rp11_f))
+      'E2E full LONG: bankedPoints persists on final CLOSED record',
+      'bankedPoints=' + str(rp11_f))
 
 # ── 11.3: LogAggregator reflects business events from earlier in this run ──
 #

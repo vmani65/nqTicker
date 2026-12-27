@@ -29,6 +29,8 @@ AccelPix API  →  Gateway (writer)  →  Chronicle Queue  →  Consumer process
 | `consumer/ProfitRecenterConsumer.java` | Gate 1 + Gate 2 liquidity sentinel |
 | `consumer/OpenBufferConsumer.java` | 9:15 AM buffered long-exit — arms via `/arm-buffer` |
 | `consumer/RolloverTriggerConsumer.java` | Daily 14:47 IST rollover check |
+| `consumer/AmiBrokerFeedConsumer.java` | Serves the AmiBroker data plugin on 127.0.0.1:9193 (see below) |
+| `abfeed/` | The AmiBroker feed's parts: TCP server, bar building, read-only replay from the tick DB |
 | `monitor/MonitorServer.java` | Live tick dashboard (NIFTY/CE/PE) at port 9191 |
 | `monitor/LogAggregatorService.java` | Tails both log files, serves mobile event timeline at 9195 |
 | `model/QuoteResponse.java` | Jackson DTO mapping AccelPix JSON fields |
@@ -58,6 +60,7 @@ novaquant.url=http://localhost:8080
 # Ports
 monitor.port=9191                 # MonitorServer tick dashboard
 open.buffer.port=9192             # OpenBufferConsumer /arm-buffer endpoint
+ab.feed.port=9193                 # AmiBrokerFeedConsumer, 127.0.0.1 only
 log.aggregator.port=9195          # LogAggregatorService mobile dashboard
 
 # Log aggregator (tailed files)
@@ -229,6 +232,19 @@ thisWeek: NIFTY26JAN  |  rollover: NIFTY26FEB  |  rolloverDay: 2026-01-30
 - VM: open port 9195 in firewall, then `http://<vm-ip>:9195`
 
 No native mobile app — it's a responsive web page. Auto-refreshes state+events every 2s, symbols every 30s.
+
+## AmiBrokerFeedConsumer — feed for the AmiBroker data plugin
+
+Launcher mode `ab-feed`. The native AmiBroker plugin (separate repo `accelpix-ab-bridge`) connects to `127.0.0.1:9193` and builds 1-minute bars so AmiBroker charts stay continuous. The wire contract is the plugin's `plugin/protocol.h`; nqTicker is the server.
+
+- **Live**: every tick from the Chronicle queue is stamped with the wall clock on consumption and sent as a `T` line to each client subscribed to its symbol. A heartbeat `H` goes out every 5 s.
+- **Replay**: on `S,<symbol>,<sinceMs>` the consumer reads `nifty_ticks.db` **read-only**, one IST day per query (bounded on `idx_sym_ts`), builds 1-minute bars by the plugin's rules (`MinuteBarBuilder`, a port of the plugin's `bars.cpp`) and sends `B` lines, then `E`. At most 10 days back.
+- **No hole between replay and live**: the last 60 s of ticks per symbol are kept in memory and sent after `E`, covering what `SqliteTickWriter` had not committed yet. Overlap is harmless (the plugin ignores ticks it already has); a hole is not.
+- **Starts from the end of the queue** (`startFromEnd()` in `AbstractTickConsumer`), unlike the other consumers: a backlog must never go out as live ticks. What was missed is replayed from the database.
+- `onTick` only copies the tick into per-client bounded queues. A client that falls behind is disconnected and reconnects.
+- Not part of trading: if it fails (e.g. port busy) only this process exits.
+
+Tests: `mvn test` covers bar building, replay and the protocol. `AbFeedHarness` (test sources) plus `src/test/python/ab_feed_check.py` run it end to end on a scratch queue and test database.
 
 ## MonitorServer — live tick dashboard
 

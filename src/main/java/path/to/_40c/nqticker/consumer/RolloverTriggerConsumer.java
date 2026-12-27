@@ -18,19 +18,32 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Fires a rollover trigger to the novaquant service on rollover day.
+ * Fires BOTH rollover triggers to the novaquant service once per trading day at
+ * 14:47 IST, with the latest NIFTY-1 LTP: GET /api/rollover-weekly and
+ * GET /api/rollover-monthly.
  *
- * Reads rollover_day from the weekly_symbol table in signals.db once per day at 14:47 IST.
- * If today == rollover_day, fetches the latest NIFTY-1 LTP from nifty_ticks.db
- * and calls GET /api/rollover-trigger?currentPrice=<ltp>.
+ * This consumer holds NO roll-date logic at all - it is a dumb daily heartbeat.
+ * nqCore owns every "should anything happen today" decision, and each endpoint is
+ * idempotent there: the weekly symbol promotion is gated on its stored roll date,
+ * the monthly contract choice follows the DTE rule from the NFO dump, and both
+ * position rolls are protected by a no-churn guard (legs already on the current
+ * contract), a no-position no-op, and the book toggle. So the EFFECTIVE cadence is
+ * weekly rolls ~4x a month and the monthly roll once a month - but firing the check
+ * daily makes both self-healing: a day lost to an outage or restart is retried the
+ * next day. Never gate a fire on a date read from the DB - a stale date field is
+ * exactly how the weekly roll silently died in Aug 2026.
  *
- * No per-tick logic — this is a scheduled, once-a-day check.
+ * Weekends and NSE holidays (NSE_HOLIDAYS table in signals.db) are skipped; a failed
+ * holiday lookup fails OPEN (fires anyway - a holiday fire is a harmless no-op, a
+ * missed fire is not). If the process starts inside the 14:47-15:25 window, the check
+ * runs immediately so a restart cannot swallow the day's fire.
  */
 public class RolloverTriggerConsumer implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(RolloverTriggerConsumer.class);
 
     private static final LocalTime FIRE_TIME = LocalTime.of(14, 47);
+    private static final LocalTime CATCHUP_UNTIL = LocalTime.of(15, 25);
 
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -39,10 +52,18 @@ public class RolloverTriggerConsumer implements AutoCloseable {
                 return t;
             });
 
-    private final HttpClient httpClient = HttpClient.newHttpClient();
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     public void start() {
-        scheduleNext();
+        LocalTime now = LocalTime.now(IST);
+        if (!now.isBefore(FIRE_TIME) && now.isBefore(CATCHUP_UNTIL)) {
+            log.info("Started inside the {}-{} window - running the missed rollover check now", FIRE_TIME, CATCHUP_UNTIL);
+            scheduler.execute(this::checkAndFire);
+        } else {
+            scheduleNext();
+        }
     }
 
     private void scheduleNext() {
@@ -58,21 +79,18 @@ public class RolloverTriggerConsumer implements AutoCloseable {
 
     private void checkAndFire() {
         try {
-            LocalDate today      = LocalDate.now(IST);
-            LocalDate rolloverDay = readRolloverDay();
-
-            if (rolloverDay == null) {
-                log.info("rollover_day not configured in signals.db - skipping.");
-            } else if (!today.equals(rolloverDay)) {
-                log.info("Today ({}) is not rollover day ({}) - skipping.", today, rolloverDay);
-            } else {
-                double ltp = readLatestNiftyLtp();
-                if (ltp <= 0) {
-                    log.warn("No NIFTY-1 LTP available in nifty_ticks.db - cannot fire trigger.");
-                } else {
-                    fireRollover(ltp);
-                }
+            LocalDate today = LocalDate.now(IST);
+            if (isNonTradingDay(today)) {
+                log.info("Today ({}) is a weekend or NSE holiday - skipping rollover checks.", today);
+                return;
             }
+            double ltp = readLatestNiftyLtp();
+            if (ltp <= 0) {
+                log.warn("No NIFTY-1 LTP available in nifty_ticks.db - cannot fire rollover triggers.");
+                return;
+            }
+            fire("/api/rollover-weekly", ltp, "Weekly");
+            fire("/api/rollover-monthly", ltp, "Monthly");
         } catch (Exception e) {
             log.error("Error during rollover check: {}", e.getMessage(), e);
         } finally {
@@ -80,29 +98,24 @@ public class RolloverTriggerConsumer implements AutoCloseable {
         }
     }
 
-    private LocalDate readRolloverDay() {
+    /** Saturday, Sunday, or a date listed in signals.db NSE_HOLIDAYS. Lookup failures fail open. */
+    private boolean isNonTradingDay(LocalDate day) {
+        DayOfWeek dow = day.getDayOfWeek();
+        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+            return true;
+        }
         try (Connection conn = DriverManager.getConnection(
                 "jdbc:sqlite:" + AccelPixConfig.SIGNALS_DB_PATH);
-             Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT rollover_day FROM weekly_symbol WHERE id=1")) {
-
-            if (rs.next()) {
-                String val = rs.getString("rollover_day");
-                if (val != null && !val.isBlank()) {
-                    // Hibernate stores LocalDate as epoch-ms integer in SQLite
-                    try {
-                        long epochMs = Long.parseLong(val.trim());
-                        return Instant.ofEpochMilli(epochMs).atZone(IST).toLocalDate();
-                    } catch (NumberFormatException ignored) {
-                        // fall through: stored as ISO string (e.g. "2026-04-26")
-                    }
-                    return LocalDate.parse(val.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
-                }
+             PreparedStatement st = conn.prepareStatement(
+                     "SELECT 1 FROM NSE_HOLIDAYS WHERE holiday_date = ?")) {
+            st.setString(1, day.format(DateTimeFormatter.ISO_LOCAL_DATE));
+            try (ResultSet rs = st.executeQuery()) {
+                return rs.next();
             }
         } catch (Exception e) {
-            log.warn("Could not read rollover_day from signals.db: {}", e.getMessage());
+            log.warn("Could not read NSE_HOLIDAYS from signals.db - assuming trading day: {}", e.getMessage());
+            return false;
         }
-        return null;
     }
 
     private double readLatestNiftyLtp() {
@@ -119,18 +132,19 @@ public class RolloverTriggerConsumer implements AutoCloseable {
         return -1;
     }
 
-    private void fireRollover(double ltp) {
-        String url = AccelPixConfig.NQCORE_URL + "/api/rollover-trigger?currentPrice=" + ltp;
+    private void fire(String path, double ltp, String label) {
+        String url = AccelPixConfig.NQCORE_URL + path + "?currentPrice=" + ltp;
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(10))
                     .GET()
                     .build();
             HttpResponse<String> response =
                     httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            log.info("Rollover trigger fired | ltp={} HTTP {} | {}", ltp, response.statusCode(), response.body());
+            log.info("{} rollover trigger fired | ltp={} HTTP {} | {}", label, ltp, response.statusCode(), response.body());
         } catch (Exception e) {
-            log.error("Failed to fire rollover trigger to {}: {}", url, e.getMessage());
+            log.error("Failed to fire {} rollover trigger to {}: {}", label, url, e.getMessage());
         }
     }
 
